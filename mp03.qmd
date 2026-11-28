@@ -1,7 +1,4197 @@
 
-  ---
-  title: "Mini-Project Placeholder"
-  ---
-  
-  This is a placeholder for STA9750 Mini-Project 3. Check back soon for more!
-  
+---
+title: "Mini-Project #03: Where My People At?"
+subtitle: "Across the Pacific: Mapping Taiwanese-American Communities"
+author: "Chia-Ying (Stephanie) Wu"
+format:
+  html:
+    code-fold: true
+    code-tools: true
+    toc: true
+    toc-depth: 3
+    fig-width: 9
+    fig-height: 6
+execute:
+  warning: false
+  message: false
+---
+
+# Introduction
+::: {layout-ncol=2}
+
+![Taipei, Taiwan](images/mp03/taipei.jpeg){width=100%}
+
+![New York City, United States](images/mp03/new-york.jpeg){width=100%}
+
+:::
+
+::: {style="text-align: center; color: #666666; font-style: italic; font-size: 0.9em;"}
+Across the Pacific: From Taipei to New York, two cities connected through generations of migration, education, and cultural exchange.
+:::
+
+As someone from Taiwan living in New York City, I am interested in understanding how Taiwanese-American communities are distributed across the United States and where they are concentrated within NYC.
+
+This project explores both the absolute population and relative concentration of Taiwanese Americans using the 2024 American Community Survey (ACS) five-year estimates. The analysis begins at the Core-Based Statistical Area (CBSA) level and gradually narrows to NYC census tracts and Neighborhood Tabulation Areas (NTAs).
+
+In addition to demographic patterns, NYC land use and housing data will be incorporated to examine how population distribution relates to the city's residential and commercial environments.
+
+The Taiwanese population is defined using Census variable `B02018_008`, which includes individuals identifying as Taiwanese, alone or in combination with other groups. This definition is based on reported identity rather than citizenship or country of birth.
+
+# Project Setup
+
+## Load Packages and Create Data Directory
+
+```{r project-setup}
+library(tidyverse)
+library(tidycensus)
+library(sf)
+library(httr2)
+library(gt)
+
+if (!dir.exists("data/mp03")) {
+  dir.create("data/mp03", recursive = TRUE)
+}
+```
+
+## Visualization Settings
+
+A consistent visual theme is applied throughout the project to improve readability and maintain consistency across tables, charts, and maps.
+
+```{r visualization-settings}
+primary_color <- "#176B87"
+secondary_color <- "#64CCC5"
+accent_color <- "#053B50"
+
+theme_set(
+  theme_minimal(base_size = 12) +
+    theme(
+      plot.title = element_text(
+        face = "bold",
+        size = 15
+      ),
+      plot.subtitle = element_text(
+        color = "grey40",
+        size = 11
+      ),
+      plot.caption = element_text(
+        color = "grey50",
+        size = 9
+      ),
+      panel.grid.minor = element_blank(),
+      legend.title = element_text(face = "bold"),
+      plot.title.position = "plot"
+    )
+)
+```
+
+## Census Variables and Data Sources
+
+```{r census-variables}
+population_variables <- c(
+  taiwanese = "B02018_008",
+  total = "B01003_001"
+)
+
+acs_year <- 2024
+```
+
+| Variable | Census ID | Description |
+|---|---|---|
+| Total population | B01003_001 | Estimated total population |
+| Taiwanese population | B02018_008 | Taiwanese alone or in combination |
+
+The primary data sources used in this project are:
+
+- [U.S. Census Bureau – American Community Survey](https://www.census.gov/programs-surveys/acs)
+- [NYC Department of City Planning – Neighborhood Tabulation Areas](https://www.nyc.gov/content/planning/pages/resources/datasets/neighborhood-tabulation)
+- [NYC Open Data – PLUTO](https://data.cityofnewyork.us/City-Government/Primary-Land-Use-Tax-Lot-Output-PLUTO-/64uk-42ks/about_data)
+
+## Data Caching Strategy
+
+To avoid unnecessary requests to external data providers, all downloaded datasets are cached locally.
+
+The following caching structure is applied throughout the project:
+
+1. Check whether the data already exist locally.
+2. Download the data only if a cached copy is unavailable.
+3. Save the downloaded data for future use.
+4. Read the data from the local file.
+
+This approach reduces repeated API requests and improves reproducibility and processing efficiency.
+
+# Task 1: Data Acquisition - CBSA Population Breakdown
+
+To understand where Taiwanese-American communities are located across the United States, population estimates are collected at the CBSA level.
+
+Both absolute population counts and population shares are examined, since an area with a large Taiwanese population does not necessarily have a high Taiwanese population concentration.
+
+## Download and Cache CBSA Population Data
+
+```{r download-cache-cbsa-data}
+if (!file.exists("data/mp03/cbsa_population.csv")) {
+
+  cbsa_population <- get_acs(
+    geography = "cbsa",
+    variables = population_variables,
+    year = acs_year,
+    survey = "acs5"
+  )
+
+  write_csv(
+    cbsa_population,
+    "data/mp03/cbsa_population.csv"
+  )
+}
+
+cbsa_population <- read_csv(
+  "data/mp03/cbsa_population.csv",
+  col_types = cols(GEOID = col_character())
+)
+```
+
+## Clean and Transform the Data
+
+The Census data are transformed from long format to wide format so that each CBSA has one observation. Margins of error are retained to account for uncertainty in population estimates.
+
+```{r clean-cbsa-data}
+cbsa_population <- cbsa_population |>
+  select(GEOID, NAME, variable, estimate, moe) |>
+  pivot_wider(
+    names_from = variable,
+    values_from = c(estimate, moe)
+  ) |>
+  rename(
+    taiwanese = estimate_taiwanese,
+    total = estimate_total,
+    taiwanese_moe = moe_taiwanese,
+    total_moe = moe_total
+  ) |>
+  mutate(
+    taiwanese_share = if_else(
+      total > 0,
+      taiwanese / total,
+      NA_real_
+    )
+  )
+```
+
+## Download and Cache CBSA Geometry
+
+CBSA geographic boundaries are collected separately for later spatial visualization. This allows the existing cached population data to be reused without downloading the same estimates again.
+
+```{r download-cache-cbsa-geometry}
+if (!file.exists("data/mp03/cbsa_geometry.gpkg")) {
+
+  cbsa_geometry <- tigris::core_based_statistical_areas(
+    year = acs_year,
+    cb = TRUE
+  )
+
+  st_write(
+    cbsa_geometry,
+    "data/mp03/cbsa_geometry.gpkg",
+    quiet = TRUE
+  )
+}
+
+cbsa_geometry <- st_read(
+  "data/mp03/cbsa_geometry.gpkg",
+  quiet = TRUE
+)
+```
+
+```{r join-cbsa-geometry}
+cbsa_population_sf <- cbsa_geometry |>
+  select(GEOID) |>
+  left_join(
+    cbsa_population,
+    by = "GEOID"
+  )
+```
+
+## Data Overview
+
+```{r summarize-cbsa-data}
+cbsa_overview <- tibble(
+  Metric = c(
+    "Number of CBSAs",
+    "Total population across CBSAs",
+    "Taiwanese population across CBSAs",
+    "CBSAs with Taiwanese residents",
+    "Duplicate CBSA identifiers"
+  ),
+  Value = c(
+    nrow(cbsa_population),
+    sum(cbsa_population$total, na.rm = TRUE),
+    sum(cbsa_population$taiwanese, na.rm = TRUE),
+    sum(cbsa_population$taiwanese > 0, na.rm = TRUE),
+    sum(duplicated(cbsa_population$GEOID))
+  )
+)
+
+cbsa_overview |>
+  gt() |>
+  tab_header(
+    title = "CBSA Population Data Overview",
+    subtitle = "2024 ACS Five-Year Estimates"
+  ) |>
+  fmt_number(
+    columns = Value,
+    decimals = 0
+  ) |>
+  tab_options(
+    heading.background.color = primary_color,
+    table.width = pct(85)
+  )
+```
+
+The dataset contains `r scales::comma(nrow(cbsa_population))`
+CBSAs, of which
+`r scales::comma(sum(cbsa_population$taiwanese > 0, na.rm = TRUE))`
+have a positive estimated Taiwanese population.
+
+These estimates represent residents within CBSAs rather than the entire U.S. population.
+
+# Task 2: Data Acquisition - NYC Tract Population Breakdown
+
+While CBSA-level data provide an overview of national population patterns, census tract data allow for a more detailed examination of Taiwanese-American communities within NYC.
+
+Population estimates and geographic boundaries are collected across all five boroughs using the same ACS survey period and population definitions as Task 1.
+
+## Identify NYC Counties
+
+```{r identify-nyc-counties}
+nyc_state <- "NY"
+
+nyc_counties <- c(
+  "New York",
+  "Kings",
+  "Queens",
+  "Bronx",
+  "Richmond"
+)
+```
+
+Each NYC borough corresponds to a county in the Census geographic classification.
+
+| Borough | County |
+|---|---|
+| Manhattan | New York |
+| Brooklyn | Kings |
+| Queens | Queens |
+| Bronx | Bronx |
+| Staten Island | Richmond |
+
+## Download and Cache NYC Tract Data
+
+The data are cached in GeoPackage format to preserve both population estimates and geographic boundaries in a single file.
+
+```{r download-cache-nyc-tract-data}
+if (!file.exists("data/mp03/nyc_tract_population.gpkg")) {
+
+  nyc_tract_population <- get_acs(
+    geography = "tract",
+    variables = population_variables,
+    state = nyc_state,
+    county = nyc_counties,
+    year = acs_year,
+    survey = "acs5",
+    geometry = TRUE,
+    output = "wide"
+  )
+
+  st_write(
+    nyc_tract_population,
+    "data/mp03/nyc_tract_population.gpkg",
+    quiet = TRUE
+  )
+}
+
+nyc_tract_population <- st_read(
+  "data/mp03/nyc_tract_population.gpkg",
+  quiet = TRUE
+)
+```
+
+## Clean and Transform the Data
+
+```{r clean-nyc-tract-data}
+nyc_tract_population <- nyc_tract_population |>
+  rename(
+    taiwanese = taiwaneseE,
+    total = totalE,
+    taiwanese_moe = taiwaneseM,
+    total_moe = totalM
+  ) |>
+  mutate(
+    taiwanese_share = if_else(
+      total > 0,
+      taiwanese / total,
+      NA_real_
+    )
+  )
+```
+
+Population shares are calculated only for census tracts with a positive total population to avoid undefined values caused by division by zero.
+
+## Data Overview
+
+```{r summarize-nyc-tract-data}
+tract_overview <- tibble(
+  Metric = c(
+    "Number of census tracts",
+    "Total NYC population",
+    "Taiwanese population",
+    "Tracts with Taiwanese residents",
+    "Tracts with zero population",
+    "Duplicate tract identifiers",
+    "Missing population estimates"
+  ),
+  Value = c(
+    nrow(nyc_tract_population),
+    sum(nyc_tract_population$total, na.rm = TRUE),
+    sum(nyc_tract_population$taiwanese, na.rm = TRUE),
+    sum(nyc_tract_population$taiwanese > 0, na.rm = TRUE),
+    sum(nyc_tract_population$total == 0, na.rm = TRUE),
+    sum(duplicated(nyc_tract_population$GEOID)),
+    sum(is.na(nyc_tract_population$total) |
+          is.na(nyc_tract_population$taiwanese))
+  )
+)
+
+tract_overview |>
+  gt() |>
+  tab_header(
+    title = "NYC Census Tract Data Overview",
+    subtitle = "2024 ACS Five-Year Estimates"
+  ) |>
+  fmt_number(
+    columns = Value,
+    decimals = 0
+  ) |>
+  tab_options(
+    heading.background.color = primary_color,
+    table.width = pct(85)
+  )
+```
+
+Across all five boroughs, NYC has an estimated
+`r scales::comma(sum(nyc_tract_population$taiwanese, na.rm = TRUE))`
+Taiwanese residents, representing approximately
+`r scales::percent(sum(nyc_tract_population$taiwanese, na.rm = TRUE) / sum(nyc_tract_population$total, na.rm = TRUE), accuracy = 0.01)`
+of the city's total population.
+
+# Task 3: Data Acquisition - NYC NTAs
+
+Census tracts provide detailed geographic information, but their numerical identifiers are difficult to interpret without additional geographic context.
+
+To make the analysis more meaningful, I obtained the 2020 Neighborhood Tabulation Areas (NTAs) shapefile from the NYC Department of City Planning. These geographic boundaries allow census tract data to be aggregated into more recognizable NYC neighborhoods.
+
+## Define the NYC NTA Download Function
+
+```{r define-nyc-nta-function}
+load_nyc_nta <- function() {
+
+  # Create data directory
+  if (!dir.exists("data/mp03")) {
+    dir.create("data/mp03", recursive = TRUE)
+  }
+
+  # Define file paths
+  zip_file <- "data/mp03/nyc_nta.zip"
+  nta_dir <- "data/mp03/nta"
+
+  # Check whether the shapefile exists locally
+  shp_file <- list.files(
+    nta_dir,
+    pattern = "\\.shp$",
+    full.names = TRUE,
+    recursive = TRUE
+  )
+
+  # Download and extract if not available locally
+  if (length(shp_file) == 0) {
+
+    if (!file.exists(zip_file)) {
+
+      download.file(
+        url = "https://s-media.nyc.gov/agencies/dcp/assets/files/zip/data-tools/bytes/neighborhood-tabulation-areas/nynta2020_26d.zip",
+        destfile = zip_file,
+        mode = "wb"
+      )
+    }
+
+    unzip(zip_file, exdir = nta_dir)
+
+    shp_file <- list.files(
+      nta_dir,
+      pattern = "\\.shp$",
+      full.names = TRUE,
+      recursive = TRUE
+    )
+  }
+
+  # Verify that the intended shapefile is available
+  if (length(shp_file) != 1) {
+    stop("Expected exactly one NTA shapefile.")
+  }
+
+  # Read the shapefile and retain relevant columns
+  nta <- st_read(shp_file[1], quiet = TRUE) |>
+    select(
+      BoroName,
+      NTA2020,
+      NTAName,
+      NTAType
+    ) |>
+    st_make_valid()
+
+  return(nta)
+}
+```
+
+## Load NYC NTA Data
+
+```{r load-nyc-nta-data}
+nyc_nta <- load_nyc_nta()
+```
+
+The following attributes are retained for subsequent analysis.
+
+| Variable | Description |
+|---|---|
+| BoroName | Borough name |
+| NTA2020 | Unique neighborhood identifier |
+| NTAName | Neighborhood name |
+| NTAType | Neighborhood classification |
+| geometry | Geographic boundaries |
+
+## Data Overview
+
+```{r summarize-nyc-nta-data}
+nyc_nta |>
+  st_drop_geometry() |>
+  count(BoroName, name = "neighborhoods") |>
+  arrange(desc(neighborhoods)) |>
+  gt() |>
+  tab_header(
+    title = "Neighborhood Tabulation Areas by Borough"
+  ) |>
+  cols_label(
+    BoroName = "Borough",
+    neighborhoods = "Number of NTAs"
+  ) |>
+  fmt_number(
+    columns = neighborhoods,
+    decimals = 0
+  ) |>
+  tab_source_note(
+    source_note = "Source: NYC Department of City Planning"
+  ) |>
+  tab_options(
+    heading.background.color = primary_color,
+    table.width = pct(85)
+  )
+```
+
+The downloaded dataset contains
+`r nrow(nyc_nta)` Neighborhood Tabulation Areas across the five boroughs of NYC.
+
+# Task 4: Aggregate Tract Data to the NTA Level
+
+To examine population distribution across recognizable NYC neighborhoods, census tract population estimates are aggregated to the NTA level using a spatial join.
+
+Rather than matching observations through a common identifier, the spatial join assigns each census tract to the NTA with which it shares the largest geographic intersection. This approach prevents double counting when census tracts intersect multiple neighborhood boundaries.
+
+## Align Coordinate Reference Systems
+
+Both datasets must use the same coordinate reference system (CRS) before performing the spatial join.
+
+A projected coordinate system suitable for NYC is used to support geographic area comparisons.
+
+```{r align-coordinate-systems}
+nyc_nta <- nyc_nta |>
+  st_transform(2263) |>
+  st_make_valid()
+
+nyc_tract_population <- nyc_tract_population |>
+  st_transform(st_crs(nyc_nta)) |>
+  st_make_valid()
+```
+
+## Perform Spatial Join
+
+```{r spatial-join-tract-nta}
+nyc_tract_nta <- st_join(
+  nyc_tract_population,
+  nyc_nta,
+  join = st_intersects,
+  largest = TRUE
+)
+```
+
+The `largest = TRUE` argument ensures that each census tract is assigned to the neighborhood with the largest geographic intersection rather than being counted in multiple neighborhoods.
+
+## Aggregate Population Data
+
+After matching census tracts to NTAs, geometry is temporarily removed to summarize the population variables.
+
+```{r aggregate-nta-population}
+nta_population_summary <- nyc_tract_nta |>
+  st_drop_geometry() |>
+  filter(!is.na(NTA2020)) |>
+  group_by(NTA2020) |>
+  summarize(
+    total = if (all(is.na(total))) {
+      NA_real_
+    } else {
+      sum(total, na.rm = TRUE)
+    },
+    taiwanese = if (all(is.na(taiwanese))) {
+      NA_real_
+    } else {
+      sum(taiwanese, na.rm = TRUE)
+    },
+    .groups = "drop"
+  ) |>
+  mutate(
+    taiwanese_share = if_else(
+      total > 0,
+      taiwanese / total,
+      NA_real_
+    )
+  )
+```
+
+Taiwanese population shares are recalculated after aggregation rather than averaging tract-level percentages, ensuring that neighborhoods with different population sizes are appropriately represented.
+
+## Reconnect NTA Geometry
+
+```{r reconnect-nta-geometry}
+nyc_nta_population <- nyc_nta |>
+  left_join(
+    nta_population_summary,
+    by = "NTA2020"
+  )
+```
+
+The aggregated population estimates are reconnected to the original NTA boundaries using the unique neighborhood identifier. This preserves the spatial information required for subsequent mapping.
+
+## Validate the Spatial Join
+
+```{r verify-nta-population}
+nta_validation <- tibble(
+  Validation = c(
+    "Duplicate tract identifiers after join",
+    "Unmatched census tracts",
+    "Duplicate NTA identifiers",
+    "Difference in total population",
+    "Difference in Taiwanese population"
+  ),
+  Result = c(
+    sum(duplicated(nyc_tract_nta$GEOID)),
+    sum(is.na(nyc_tract_nta$NTA2020)),
+    sum(duplicated(nyc_nta_population$NTA2020)),
+    sum(nyc_tract_population$total, na.rm = TRUE) -
+      sum(nyc_nta_population$total, na.rm = TRUE),
+    sum(nyc_tract_population$taiwanese, na.rm = TRUE) -
+      sum(nyc_nta_population$taiwanese, na.rm = TRUE)
+  )
+) |>
+  mutate(
+    Status = if_else(
+      Result == 0,
+      "Passed",
+      "Review Required"
+    )
+  )
+
+nta_validation |>
+  gt() |>
+  tab_header(
+    title = "Spatial Join Validation"
+  ) |>
+  fmt_number(
+    columns = Result,
+    decimals = 0
+  ) |>
+  tab_style(
+    style = cell_text(
+      color = "#16803C",
+      weight = "bold"
+    ),
+    locations = cells_body(
+      columns = Status,
+      rows = Status == "Passed"
+    )
+  ) |>
+  tab_style(
+    style = cell_text(
+      color = "#B91C1C",
+      weight = "bold"
+    ),
+    locations = cells_body(
+      columns = Status,
+      rows = Status == "Review Required"
+    )
+  ) |>
+  tab_options(
+    heading.background.color = primary_color,
+    table.width = pct(85)
+  )
+```
+
+The validation checks whether census tracts were duplicated or left unmatched and whether population totals were preserved during aggregation.
+
+## Visualize Taiwanese Population Distribution
+
+The following map illustrates the estimated percentage of residents identifying as Taiwanese across NYC Neighborhood Tabulation Areas.
+
+Darker areas indicate neighborhoods with higher concentrations of Taiwanese residents, while grey areas represent missing or undefined population shares.
+
+```{r visualize-nta-population}
+#| fig-width: 9
+#| fig-height: 8
+
+ggplot(nyc_nta_population) +
+  geom_sf(
+    aes(fill = taiwanese_share),
+    color = "white",
+    linewidth = 0.15
+  ) +
+  scale_fill_gradient(
+    low = "#E8F6F8",
+    high = accent_color,
+    labels = scales::label_percent(
+      accuracy = 0.1
+    ),
+    na.value = "grey85"
+  ) +
+  labs(
+    title = "Where Are Taiwanese Communities in NYC?",
+    subtitle = "Taiwanese population share by neighborhood",
+    fill = "Taiwanese\nPopulation Share",
+    caption = paste(
+      "Source: 2024 ACS Five-Year Estimates",
+      "and NYC Department of City Planning"
+    )
+  ) +
+  theme_void(base_size = 12) +
+  theme(
+    plot.title = element_text(
+      face = "bold",
+      size = 16
+    ),
+    plot.subtitle = element_text(
+      color = "grey40"
+    ),
+    plot.caption = element_text(
+      color = "grey50",
+      size = 9
+    ),
+    legend.position = "right",
+    plot.margin = margin(15, 15, 15, 15)
+  )
+```
+
+## Neighborhoods with the Largest Taiwanese Population
+
+```{r top-taiwanese-neighborhoods}
+nyc_nta_population |>
+  st_drop_geometry() |>
+  filter(total > 0) |>
+  slice_max(
+    order_by = taiwanese,
+    n = 10,
+    with_ties = FALSE
+  ) |>
+  select(
+    NTAName,
+    BoroName,
+    total,
+    taiwanese,
+    taiwanese_share
+  ) |>
+  gt() |>
+  tab_header(
+    title = "Largest Taiwanese Communities in NYC",
+    subtitle = "Top 10 neighborhoods by estimated population"
+  ) |>
+  cols_label(
+    NTAName = "Neighborhood",
+    BoroName = "Borough",
+    total = "Total Population",
+    taiwanese = "Taiwanese Population",
+    taiwanese_share = "Population Share"
+  ) |>
+  fmt_number(
+    columns = c(total, taiwanese),
+    decimals = 0
+  ) |>
+  fmt_percent(
+    columns = taiwanese_share,
+    decimals = 2
+  ) |>
+  data_color(
+    columns = taiwanese,
+    palette = c("#E8F6F8", "#64CCC5", "#176B87")
+  ) |>
+  tab_source_note(
+    source_note = "Source: 2024 ACS Five-Year Estimates"
+  ) |>
+  tab_options(
+    heading.background.color = primary_color
+  )
+```
+
+The map and table provide two complementary perspectives on Taiwanese-American communities. The map highlights relative population concentrations, while the table identifies neighborhoods with the largest estimated Taiwanese populations. Areas with higher population counts do not necessarily have higher population shares.
+
+::: {.callout-note}
+## Methodological Limitations
+
+Population estimates are based on the ACS five-year survey rather than exact population counts. Estimates for smaller demographic groups and geographic areas may be subject to substantial sampling uncertainty.
+
+In addition, assigning each census tract to the NTA with the largest spatial intersection assumes that its entire population belongs to that neighborhood. Therefore, neighborhood-level estimates should be interpreted as approximations.
+:::
+
+
+# Task 5: Data Acquisition - NYC PLUTO
+
+While Census data provide information about population
+distribution, population alone does not fully explain the
+characteristics of NYC neighborhoods.
+
+To incorporate the city's built environment into the analysis,
+I obtained the Primary Land Use Tax Lot Output (PLUTO)
+dataset from NYC Open Data. This dataset provides detailed
+tax lot-level information about land use, building size,
+residential units, commercial space, and building characteristics.
+
+The dataset will be used to examine relationships between
+population density, housing availability, and land use
+across NYC census tracts and neighborhoods.
+
+## Define the PLUTO Download Function
+
+Due to the large size of the PLUTO dataset, the API
+returns only a limited number of records per request.
+
+To retrieve the complete dataset responsibly, a pagination
+function is implemented using the `$limit` and `$offset`
+parameters. Each response is stored temporarily and
+combined into a single dataset after all pages have
+been downloaded.
+
+```{r define-pluto-download-function}
+
+load_nyc_pluto <- function() {
+
+  # Create data directory
+  if (!dir.exists("data/mp03")) {
+    dir.create("data/mp03", recursive = TRUE)
+  }
+
+  # Define cache file
+  cache_file <- "data/mp03/nyc_pluto.csv"
+
+  # Download only if cached data are unavailable
+  if (!file.exists(cache_file)) {
+
+    # Define API endpoint
+    base_url <- "https://data.cityofnewyork.us/resource/64uk-42ks.csv"
+
+    # Set pagination parameters
+    page_size <- 50000
+    offset <- 0
+
+    # Create an empty list to store API responses
+    pluto_pages <- list()
+
+    repeat {
+
+      # Request one page of data
+      response <- request(base_url) |>
+        req_url_query(
+          `$limit` = page_size,
+          `$offset` = offset,
+          `$order` = "bbl",
+          `$select` = paste(
+            c(
+              "bbl",
+              "borough",
+              "block",
+              "lot",
+              "bct2020",
+              "landuse",
+              "lotarea",
+              "bldgarea",
+              "comarea",
+              "resarea",
+              "officearea",
+              "retailarea",
+              "unitsres",
+              "unitstotal",
+              "numfloors",
+              "yearbuilt",
+              "latitude",
+              "longitude"
+            ),
+            collapse = ","
+          )
+        ) |>
+        req_throttle(capacity = 1) |>
+        req_retry(max_tries = 5) |>
+        req_timeout(120) |>
+        req_perform()
+
+      # Convert CSV response into a dataframe
+      page_data <- read_csv(
+        I(resp_body_string(response)),
+        col_types = cols(.default = col_character()),
+        show_col_types = FALSE
+      )
+
+      # Store the current page
+      pluto_pages[[length(pluto_pages) + 1]] <- page_data
+
+      message(
+        "Downloaded ", nrow(page_data),
+        " rows at offset ", offset
+      )
+
+      # Stop when the final page is reached
+      if (nrow(page_data) < page_size) {
+        break
+      }
+
+      # Move to the next page
+      offset <- offset + page_size
+
+      # Avoid sending requests too frequently
+      Sys.sleep(1)
+    }
+
+    # Combine all downloaded pages
+    nyc_pluto <- bind_rows(pluto_pages)
+
+    # Save the complete dataset locally
+    write_csv(nyc_pluto, cache_file)
+  }
+
+  # Read the cached dataset
+  nyc_pluto <- read_csv(
+    cache_file,
+    col_types = cols(.default = col_character()),
+    show_col_types = FALSE
+  )
+
+  return(nyc_pluto)
+}
+```
+
+## Load NYC PLUTO Data
+
+```{r load-nyc-pluto-data}
+nyc_pluto <- load_nyc_pluto()
+```
+
+## Clean and Transform the Data
+
+Geographic identifiers are retained as character variables
+to preserve their original formatting, while building
+characteristics and area measurements are converted to
+numeric variables for subsequent calculations.
+
+```{r clean-nyc-pluto-data}
+nyc_pluto <- nyc_pluto |>
+  mutate(
+    across(
+      c(
+        lotarea,
+        bldgarea,
+        comarea,
+        resarea,
+        officearea,
+        retailarea,
+        unitsres,
+        unitstotal,
+        numfloors,
+        yearbuilt,
+        latitude,
+        longitude
+      ),
+      as.numeric
+    )
+  )
+```
+
+The following variables are retained for subsequent analysis.
+
+| Variable | Description |
+|---|---|
+| bbl | Borough, block, and lot identifier |
+| borough | NYC borough |
+| block | Tax block identifier |
+| lot | Tax lot identifier |
+| bct2020 | Borough and 2020 census tract identifier |
+| landuse | Land use classification |
+| lotarea | Tax lot area in square feet |
+| bldgarea | Total building area in square feet |
+| comarea | Commercial floor area in square feet |
+| resarea | Residential floor area in square feet |
+| officearea | Office floor area in square feet |
+| retailarea | Retail floor area in square feet |
+| unitsres | Number of residential units |
+| unitstotal | Total number of units |
+| numfloors | Number of building floors |
+| yearbuilt | Year the building was constructed |
+| latitude | Latitude of the tax lot |
+| longitude | Longitude of the tax lot |
+
+## Data Overview
+
+```{r summarize-nyc-pluto-data}
+pluto_overview <- tibble(
+  Metric = c(
+    "Total tax lot records",
+    "Unique tax lot identifiers",
+    "Duplicate tax lot identifiers",
+    "Total residential units",
+    "Total building area (sq. ft.)",
+    "Total residential area (sq. ft.)",
+    "Total commercial area (sq. ft.)",
+    "Total office area (sq. ft.)",
+    "Records missing census tract identifiers"
+  ),
+  Value = c(
+    nrow(nyc_pluto),
+    n_distinct(nyc_pluto$bbl, na.rm = TRUE),
+    sum(duplicated(nyc_pluto$bbl) &
+          !is.na(nyc_pluto$bbl)),
+    sum(nyc_pluto$unitsres, na.rm = TRUE),
+    sum(nyc_pluto$bldgarea, na.rm = TRUE),
+    sum(nyc_pluto$resarea, na.rm = TRUE),
+    sum(nyc_pluto$comarea, na.rm = TRUE),
+    sum(nyc_pluto$officearea, na.rm = TRUE),
+    sum(is.na(nyc_pluto$bct2020))
+  )
+)
+
+pluto_overview |>
+  gt() |>
+  tab_header(
+    title = "NYC PLUTO Data Overview",
+    subtitle = "Tax lot-level land use and building characteristics"
+  ) |>
+  fmt_number(
+    columns = Value,
+    decimals = 0
+  ) |>
+  tab_source_note(
+    source_note = "Source: NYC Open Data - PLUTO"
+  ) |>
+  tab_options(
+    heading.background.color = primary_color,
+    table.width = pct(85)
+  )
+```
+
+The downloaded PLUTO dataset contains
+`r scales::comma(nrow(nyc_pluto))` tax lot records
+and approximately
+`r scales::comma(sum(nyc_pluto$unitsres, na.rm = TRUE))`
+reported residential units across NYC.
+
+## PLUTO Coverage by Borough
+
+```{r pluto-coverage-by-borough}
+pluto_borough_summary <- nyc_pluto |>
+  group_by(borough) |>
+  summarize(
+    tax_lots = n(),
+    residential_units = sum(unitsres, na.rm = TRUE),
+    residential_area = sum(resarea, na.rm = TRUE),
+    commercial_area = sum(comarea, na.rm = TRUE),
+    .groups = "drop"
+  ) |>
+  arrange(desc(tax_lots)) |>
+  mutate(
+    borough = recode(
+      borough,
+      "MN" = "Manhattan",
+      "BK" = "Brooklyn",
+      "QN" = "Queens",
+      "BX" = "Bronx",
+      "SI" = "Staten Island"
+    )
+  )
+
+pluto_borough_summary |>
+  gt() |>
+  tab_header(
+    title = "PLUTO Data Coverage by Borough"
+  ) |>
+  cols_label(
+    borough = "Borough",
+    tax_lots = "Tax Lots",
+    residential_units = "Residential Units",
+    residential_area = "Residential Area (sq. ft.)",
+    commercial_area = "Commercial Area (sq. ft.)"
+  ) |>
+  fmt_number(
+    columns = c(
+      tax_lots,
+      residential_units,
+      residential_area,
+      commercial_area
+    ),
+    decimals = 0
+  ) |>
+  tab_source_note(
+    source_note = "Source: NYC Open Data - PLUTO"
+  ) |>
+  tab_options(
+    heading.background.color = primary_color
+  )
+```
+
+The PLUTO dataset complements the Census population data
+by providing information about the physical characteristics
+of each geographic area. The census tract identifiers
+will be used to integrate the two datasets in the
+subsequent exploratory analysis.
+
+::: {.callout-note}
+## Methodological Limitations
+
+PLUTO records represent tax lots rather than individual
+households or residents. Residential unit counts therefore
+do not directly indicate the number of occupied households.
+
+Additionally, the PLUTO data release may differ from the
+2024 ACS survey period. Relationships between population
+and building characteristics should be interpreted with
+this temporal difference in mind.
+:::
+
+# Task 6: Exploratory Data Analysis
+
+With the demographic, geographic, and land use datasets
+prepared, this section explores the characteristics of NYC's
+built environment and the geographic distribution of
+Taiwanese-American communities across the United States.
+
+The analysis combines population estimates with housing
+and land use information to examine how residential,
+commercial, and demographic patterns vary across geographic
+areas.
+
+## Data Integration and Preparation
+
+Before conducting the analysis, PLUTO records are aggregated
+from the tax lot level to the census tract level. A common
+geographic identifier is created to connect PLUTO data with
+the Census population estimates.
+
+```{r prepare-tract-identifiers}
+tract_lookup <- nyc_tract_nta |>
+  st_drop_geometry() |>
+  select(GEOID, NAME, BoroName, NTA2020, NTAName) |>
+  mutate(
+    borough_code = case_when(
+      str_sub(GEOID, 3, 5) == "061" ~ "1",
+      str_sub(GEOID, 3, 5) == "005" ~ "2",
+      str_sub(GEOID, 3, 5) == "047" ~ "3",
+      str_sub(GEOID, 3, 5) == "081" ~ "4",
+      str_sub(GEOID, 3, 5) == "085" ~ "5"
+    ),
+    bct2020 = paste0(
+      borough_code,
+      str_sub(GEOID, 6, 11)
+    )
+  )
+```
+
+```{r aggregate-pluto-by-tract}
+pluto_tract <- nyc_pluto |>
+  filter(!is.na(bct2020), bct2020 != "") |>
+  mutate(
+    bct2020 = str_pad(
+      bct2020,
+      width = 7,
+      side = "left",
+      pad = "0"
+    )
+  ) |>
+  group_by(bct2020) |>
+  summarize(
+    tax_lots = n(),
+    officearea = sum(officearea, na.rm = TRUE),
+    resarea = sum(resarea, na.rm = TRUE),
+    comarea = sum(comarea, na.rm = TRUE),
+    bldgarea = sum(bldgarea, na.rm = TRUE),
+    unitsres = sum(unitsres, na.rm = TRUE),
+    max_floors = if (all(is.na(numfloors))) {
+      NA_real_
+    } else {
+      max(numfloors, na.rm = TRUE)
+    },
+    .groups = "drop"
+  ) |>
+  left_join(
+    tract_lookup,
+    by = "bct2020"
+  )
+```
+
+```{r integrate-tract-population-pluto}
+nyc_tract_integrated <- nyc_tract_population |>
+  left_join(
+    pluto_tract |>
+      filter(!is.na(GEOID)) |>
+      select(
+        GEOID,
+        bct2020,
+        BoroName,
+        NTA2020,
+        NTAName,
+        tax_lots,
+        officearea,
+        resarea,
+        comarea,
+        bldgarea,
+        unitsres,
+        max_floors
+      ),
+    by = "GEOID"
+  )
+```
+
+### Validate Data Integration
+
+```{r validate-data-integration}
+integration_summary <- tibble(
+  Metric = c(
+    "Census tracts",
+    "PLUTO tract identifiers",
+    "Matched PLUTO tract identifiers",
+    "Unmatched PLUTO tract identifiers",
+    "Census tracts without PLUTO records",
+    "Duplicate integrated tract identifiers"
+  ),
+  Value = c(
+    nrow(nyc_tract_population),
+    nrow(pluto_tract),
+    sum(!is.na(pluto_tract$GEOID)),
+    sum(is.na(pluto_tract$GEOID)),
+    sum(is.na(nyc_tract_integrated$tax_lots)),
+    sum(duplicated(nyc_tract_integrated$GEOID))
+  )
+)
+
+integration_summary |>
+  gt() |>
+  tab_header(
+    title = "Census and PLUTO Data Integration"
+  ) |>
+  fmt_number(
+    columns = Value,
+    decimals = 0
+  ) |>
+  tab_options(
+    heading.background.color = primary_color,
+    table.width = pct(85)
+  )
+```
+
+Aggregating PLUTO before joining the datasets prevents
+population estimates from being duplicated across individual
+tax lots. Census tracts without matching PLUTO records
+are retained, but their land use measurements are treated
+as unavailable.
+
+
+## Q1: Census Tract with the Most Office Floor Area
+
+Office floor area is aggregated across all tax lots within
+each census tract. Missing office area values are treated
+as zero for this analysis.
+
+```{r q1-office-area}
+top_office_tract <- pluto_tract |>
+  slice_max(
+    order_by = officearea,
+    n = 1,
+    with_ties = FALSE
+  )
+```
+
+The census tract with the largest reported office floor
+area is **`r top_office_tract$bct2020`**, located in
+**`r top_office_tract$BoroName`**, within the
+**`r top_office_tract$NTAName`** neighborhood.
+
+This tract contains approximately
+**`r scales::comma(top_office_tract$officearea)` square feet**
+of office space, accounting for
+`r scales::percent(top_office_tract$officearea / sum(pluto_tract$officearea), accuracy = 0.01)`
+of all reported office space across PLUTO tracts with
+available tract identifiers.
+
+The concentration of office space provides an indication
+of where employment-oriented commercial activity is
+located within the city.
+
+
+## Q2: Neighborhoods with the Most Residential Units
+
+Residential units are aggregated from census tracts
+to Neighborhood Tabulation Areas to identify where
+NYC's housing supply is concentrated.
+
+```{r q2-residential-units}
+nta_housing <- pluto_tract |>
+  filter(!is.na(NTA2020)) |>
+  group_by(NTA2020, NTAName, BoroName) |>
+  summarize(
+    residential_units = sum(unitsres, na.rm = TRUE),
+    residential_area = sum(resarea, na.rm = TRUE),
+    .groups = "drop"
+  ) |>
+  arrange(desc(residential_units))
+
+top_residential_nta <- nta_housing |>
+  slice_head(n = 1)
+```
+
+```{r q2-residential-units-table}
+nta_housing |>
+  slice_head(n = 10) |>
+  select(
+    NTAName,
+    BoroName,
+    residential_units,
+    residential_area
+  ) |>
+  gt() |>
+  tab_header(
+    title = "Neighborhoods with the Most Residential Units",
+    subtitle = "Top 10 NYC Neighborhood Tabulation Areas"
+  ) |>
+  cols_label(
+    NTAName = "Neighborhood",
+    BoroName = "Borough",
+    residential_units = "Residential Units",
+    residential_area = "Residential Area (sq. ft.)"
+  ) |>
+  fmt_number(
+    columns = c(
+      residential_units,
+      residential_area
+    ),
+    decimals = 0
+  ) |>
+  data_color(
+    columns = residential_units,
+    palette = c("#E8F6F8", "#64CCC5", "#176B87")
+  ) |>
+  tab_source_note(
+    source_note = "Source: NYC Open Data - PLUTO"
+  ) |>
+  tab_options(
+    heading.background.color = primary_color
+  )
+```
+
+**`r top_residential_nta$NTAName`**, located in
+`r top_residential_nta$BoroName`, has the largest
+reported housing supply, with approximately
+**`r scales::comma(top_residential_nta$residential_units)` residential units**.
+
+Residential unit counts measure housing supply rather
+than the number of occupied households.
+
+
+## Q3: Residential Population Density
+
+Residential population density can be measured relative
+to available residential floor space or the number of
+residential units.
+
+Both measurements are calculated to determine whether
+the choice of denominator changes the identification
+of the densest census tract.
+
+```{r q3-residential-density}
+tract_density <- nyc_tract_integrated |>
+  st_drop_geometry() |>
+  mutate(
+    population_per_sqft = if_else(
+      resarea > 0,
+      total / resarea,
+      NA_real_
+    ),
+    population_per_unit = if_else(
+      unitsres > 0,
+      total / unitsres,
+      NA_real_
+    )
+  )
+
+highest_sqft_density <- tract_density |>
+  filter(
+    total > 0,
+    is.finite(population_per_sqft)
+  ) |>
+  slice_max(
+    population_per_sqft,
+    n = 1,
+    with_ties = FALSE
+  )
+
+highest_unit_density <- tract_density |>
+  filter(
+    total > 0,
+    is.finite(population_per_unit)
+  ) |>
+  slice_max(
+    population_per_unit,
+    n = 1,
+    with_ties = FALSE
+  )
+```
+
+```{r q3-density-comparison-table}
+density_comparison <- bind_rows(
+  highest_sqft_density |>
+    mutate(
+      measurement = "Population per sq. ft.",
+      density = population_per_sqft
+    ),
+  highest_unit_density |>
+    mutate(
+      measurement = "Population per residential unit",
+      density = population_per_unit
+    )
+) |>
+  select(
+    measurement,
+    bct2020,
+    NTAName,
+    total,
+    resarea,
+    unitsres,
+    density
+  )
+
+density_comparison |>
+  gt() |>
+  tab_header(
+    title = "Comparison of Residential Density Measures"
+  ) |>
+  cols_label(
+    measurement = "Density Measure",
+    bct2020 = "Census Tract",
+    NTAName = "Neighborhood",
+    total = "Population",
+    resarea = "Residential Area (sq. ft.)",
+    unitsres = "Residential Units",
+    density = "Density"
+  ) |>
+  fmt_number(
+    columns = c(total, resarea, unitsres),
+    decimals = 0
+  ) |>
+  fmt_number(
+    columns = density,
+    decimals = 4
+  ) |>
+  tab_options(
+    heading.background.color = primary_color
+  )
+```
+
+The highest population density measured by residential
+floor space is observed in tract
+**`r highest_sqft_density$bct2020`**, while the highest
+population per residential unit is observed in tract
+**`r highest_unit_density$bct2020`**.
+
+The two measurements identify
+`r if (highest_sqft_density$GEOID == highest_unit_density$GEOID) "the same census tract" else "different census tracts"`
+as having the highest residential population density.
+
+::: {.callout-note}
+## Interpretation
+
+Extremely high density measurements may result from
+small residential denominators, institutional
+populations, or differences between Census and PLUTO
+reporting periods. These ratios should not automatically
+be interpreted as household overcrowding.
+:::
+
+## Q4: Metro Areas with the Highest Taiwanese Population Share
+
+Population concentration is measured as the percentage
+of residents identifying as Taiwanese within each
+metropolitan area.
+
+The New York metropolitan area is excluded to identify
+other important Taiwanese-American population centers
+across the United States.
+
+```{r q4-top-taiwanese-metros}
+metro_population <- cbsa_population |>
+  filter(
+    str_detect(
+      NAME,
+      regex("Metro Area", ignore_case = TRUE)
+    ),
+    !str_detect(
+      NAME,
+      regex("Micro Area", ignore_case = TRUE)
+    )
+  )
+
+top_taiwanese_metros <- metro_population |>
+  filter(
+    GEOID != "35620",
+    !is.na(taiwanese_share),
+    taiwanese > 0
+  ) |>
+  arrange(desc(taiwanese_share), GEOID) |>
+  slice_head(n = 5) |>
+  mutate(
+    metro_name = str_remove(NAME, " Metro Area$")
+  )
+```
+
+```{r q4-top-metros-table}
+top_taiwanese_metros |>
+  select(
+    metro_name,
+    total,
+    taiwanese,
+    taiwanese_moe,
+    taiwanese_share
+  ) |>
+  gt() |>
+  tab_header(
+    title = "Metro Areas with the Highest Taiwanese Concentration",
+    subtitle = "Excluding the New York metropolitan area"
+  ) |>
+  cols_label(
+    metro_name = "Metropolitan Area",
+    total = "Total Population",
+    taiwanese = "Taiwanese Population",
+    taiwanese_moe = "Margin of Error",
+    taiwanese_share = "Population Share"
+  ) |>
+  fmt_number(
+    columns = c(total, taiwanese, taiwanese_moe),
+    decimals = 0
+  ) |>
+  fmt_percent(
+    columns = taiwanese_share,
+    decimals = 2
+  ) |>
+  data_color(
+    columns = taiwanese_share,
+    palette = c("#E8F6F8", "#64CCC5", "#176B87")
+  ) |>
+  tab_source_note(
+    source_note = "Source: 2024 ACS Five-Year Estimates"
+  ) |>
+  tab_options(
+    heading.background.color = primary_color
+  )
+```
+
+```{r q4-top-metros-plot}
+ggplot(
+  top_taiwanese_metros,
+  aes(
+    x = taiwanese_share,
+    y = fct_reorder(
+      metro_name,
+      taiwanese_share
+    )
+  )
+) +
+  geom_col(
+    fill = primary_color,
+    width = 0.65
+  ) +
+  geom_text(
+    aes(
+      label = scales::percent(
+        taiwanese_share,
+        accuracy = 0.01
+      )
+    ),
+    hjust = -0.15,
+    size = 3.5
+  ) +
+  scale_x_continuous(
+    labels = scales::label_percent(),
+    expand = expansion(mult = c(0, 0.25))
+  ) +
+  labs(
+    title = "Where Are Taiwanese Americans Most Concentrated?",
+    subtitle = "Five highest-share metro areas outside New York",
+    x = "Taiwanese population share",
+    y = NULL,
+    caption = "Source: 2024 ACS Five-Year Estimates"
+  ) +
+  theme(
+    panel.grid.major.y = element_blank()
+  )
+```
+
+Among the metropolitan areas outside New York,
+**`r top_taiwanese_metros$metro_name[1]`** has the
+highest estimated Taiwanese population share at
+**`r scales::percent(top_taiwanese_metros$taiwanese_share[1], accuracy = 0.01)`**.
+
+These rankings measure relative population concentration
+rather than absolute community size. A smaller metro
+area may have a higher Taiwanese population share
+despite having fewer Taiwanese residents.
+
+The reported margins of error also indicate that
+differences between the rankings may be subject to
+sampling uncertainty.
+
+
+## Q5: Ancestry Distribution in a Selected Metropolitan Area
+
+To place Taiwanese-American communities within a broader
+demographic context, this section examines reported
+ancestries in the largest metropolitan area identified
+in Question 4.
+
+```{r q5-select-metro}
+selected_metro <- top_taiwanese_metros |>
+  slice_max(
+    total,
+    n = 1,
+    with_ties = FALSE
+  )
+```
+
+### Download and Cache Ancestry Data
+
+```{r q5-download-ancestry-data}
+ancestry_cache <- paste0(
+  "data/mp03/ancestry_",
+  selected_metro$GEOID,
+  ".csv"
+)
+
+if (!file.exists(ancestry_cache)) {
+
+  metro_ancestry <- get_acs(
+    geography = "cbsa",
+    table = "B04006",
+    year = acs_year,
+    survey = "acs5"
+  ) |>
+    filter(
+      GEOID == selected_metro$GEOID
+    )
+
+  write_csv(
+    metro_ancestry,
+    ancestry_cache
+  )
+}
+
+metro_ancestry <- read_csv(
+  ancestry_cache,
+  col_types = cols(GEOID = col_character())
+)
+```
+
+### Download and Cache Census Variable Labels
+
+```{r q5-ancestry-variable-labels}
+if (!file.exists("data/mp03/acs2024_variables.csv")) {
+
+  acs_variables <- load_variables(
+    acs_year,
+    "acs5",
+    cache = TRUE
+  )
+
+  write_csv(
+    acs_variables,
+    "data/mp03/acs2024_variables.csv"
+  )
+}
+
+acs_variables <- read_csv(
+  "data/mp03/acs2024_variables.csv"
+)
+```
+
+### Prepare Ancestry Distribution
+
+```{r q5-clean-ancestry-data}
+ancestry_distribution <- metro_ancestry |>
+  left_join(
+    acs_variables |>
+      select(name, label),
+    by = c("variable" = "name")
+  ) |>
+  filter(
+    variable != "B04006_001",
+    str_count(label, fixed("!!")) == 2,
+    !str_ends(label, ":"),
+    estimate > 0
+  ) |>
+  mutate(
+    ancestry = str_remove(
+      label,
+      "^Estimate!!Total:!!"
+    ),
+    population_share = estimate /
+      selected_metro$total
+  ) |>
+  arrange(desc(estimate))
+
+top_ancestries <- ancestry_distribution |>
+  slice_head(n = 10)
+```
+
+```{r q5-ancestry-distribution-plot}
+ggplot(
+  top_ancestries,
+  aes(
+    x = population_share,
+    y = fct_reorder(
+      ancestry,
+      population_share
+    )
+  )
+) +
+  geom_col(
+    fill = primary_color,
+    width = 0.65
+  ) +
+  geom_text(
+    aes(
+      label = scales::percent(
+        population_share,
+        accuracy = 0.1
+      )
+    ),
+    hjust = -0.15,
+    size = 3.5
+  ) +
+  scale_x_continuous(
+    labels = scales::label_percent(),
+    expand = expansion(mult = c(0, 0.25))
+  ) +
+  labs(
+    title = "Most Common Reported Ancestries",
+    subtitle = selected_metro$metro_name,
+    x = "Share of metropolitan population",
+    y = NULL,
+    caption = "Source: 2024 ACS, Table B04006"
+  ) +
+  theme(
+    panel.grid.major.y = element_blank()
+  )
+```
+
+The selected metropolitan area,
+**`r selected_metro$metro_name`**, has a total estimated
+population of `r scales::comma(selected_metro$total)`
+residents.
+
+Among the ancestry categories displayed,
+**`r top_ancestries$ancestry[1]`** is the most commonly
+reported, representing approximately
+`r scales::percent(top_ancestries$population_share[1], accuracy = 0.1)`
+of the metropolitan population.
+
+Separately, the Asian population estimates used in this
+project identify
+`r scales::comma(selected_metro$taiwanese)` Taiwanese
+residents in this metropolitan area.
+
+::: {.callout-note}
+## Ancestry and Ethnic Identification
+
+The Census ancestry question and the detailed Asian
+population classifications measure different concepts.
+The ancestry chart should therefore not be interpreted
+as a complete ethnic composition of the metropolitan area.
+
+Additionally, individuals may report multiple ancestries,
+so ancestry percentages are not mutually exclusive and
+do not necessarily sum to 100%.
+:::
+
+## Q6: Geographic Distribution of the US Taiwanese Population
+
+While Question 4 examines Taiwanese concentration within
+individual metropolitan areas, this section measures each
+area's contribution to the overall Taiwanese population
+across the United States.
+
+### Download and Cache National and State Population
+
+```{r q6-national-taiwanese-population}
+if (!file.exists("data/mp03/us_taiwanese_population.csv")) {
+
+  us_taiwanese <- get_acs(
+    geography = "us",
+    variables = population_variables["taiwanese"],
+    year = acs_year,
+    survey = "acs5"
+  )
+
+  write_csv(
+    us_taiwanese,
+    "data/mp03/us_taiwanese_population.csv"
+  )
+}
+
+us_taiwanese <- read_csv(
+  "data/mp03/us_taiwanese_population.csv"
+)
+
+us_taiwanese_total <- us_taiwanese$estimate[1]
+```
+
+```{r q6-ny-state-population}
+if (!file.exists("data/mp03/ny_state_taiwanese.csv")) {
+
+  ny_state_taiwanese <- get_acs(
+    geography = "state",
+    state = "NY",
+    variables = population_variables["taiwanese"],
+    year = acs_year,
+    survey = "acs5"
+  )
+
+  write_csv(
+    ny_state_taiwanese,
+    "data/mp03/ny_state_taiwanese.csv"
+  )
+}
+
+ny_state_taiwanese <- read_csv(
+  "data/mp03/ny_state_taiwanese.csv"
+)
+```
+
+### Calculate National Population Shares
+
+```{r q6-national-population-shares}
+nyc_taiwanese_total <- sum(
+  nyc_tract_population$taiwanese,
+  na.rm = TRUE
+)
+
+ny_metro_taiwanese <- cbsa_population |>
+  filter(GEOID == "35620")
+
+nyc_national_share <- nyc_taiwanese_total /
+  us_taiwanese_total
+
+ny_metro_national_share <- ny_metro_taiwanese$taiwanese /
+  us_taiwanese_total
+
+ny_state_national_share <- ny_state_taiwanese$estimate[1] /
+  us_taiwanese_total
+
+major_metros <- metro_population |>
+  filter(GEOID != "35620") |>
+  arrange(desc(taiwanese)) |>
+  slice_head(n = 5)
+
+national_distribution <- bind_rows(
+  ny_metro_taiwanese,
+  major_metros
+) |>
+  mutate(
+    metro_name = str_remove(NAME, " Metro Area$"),
+    national_share = taiwanese /
+      us_taiwanese_total
+  ) |>
+  arrange(desc(taiwanese))
+```
+
+```{r q6-national-distribution-table}
+national_distribution |>
+  select(
+    metro_name,
+    taiwanese,
+    national_share
+  ) |>
+  gt() |>
+  tab_header(
+    title = "Major Taiwanese-American Population Centers",
+    subtitle = "Share of the total US Taiwanese population"
+  ) |>
+  cols_label(
+    metro_name = "Metropolitan Area",
+    taiwanese = "Taiwanese Population",
+    national_share = "Share of US Taiwanese Population"
+  ) |>
+  fmt_number(
+    columns = taiwanese,
+    decimals = 0
+  ) |>
+  fmt_percent(
+    columns = national_share,
+    decimals = 2
+  ) |>
+  data_color(
+    columns = national_share,
+    palette = c("#E8F6F8", "#64CCC5", "#176B87")
+  ) |>
+  tab_source_note(
+    source_note = "Source: 2024 ACS Five-Year Estimates"
+  ) |>
+  tab_options(
+    heading.background.color = primary_color
+  )
+```
+
+The United States has an estimated
+**`r scales::comma(us_taiwanese_total)` Taiwanese residents**.
+
+NYC proper accounts for approximately
+**`r scales::percent(nyc_national_share, accuracy = 0.01)`**
+of this population, while the broader New York
+metropolitan area accounts for
+**`r scales::percent(ny_metro_national_share, accuracy = 0.01)`**.
+
+New York State accounts for
+**`r scales::percent(ny_state_national_share, accuracy = 0.01)`**
+of the national Taiwanese population.
+
+Together, the six metropolitan areas shown in the table
+account for approximately
+`r scales::percent(sum(national_distribution$national_share), accuracy = 0.1)`
+of the entire US Taiwanese population.
+
+NYC, New York State, and the New York metropolitan area
+are overlapping geographic definitions and should not
+be added together.
+
+The comparison demonstrates the importance of distinguishing
+absolute population size from relative population
+concentration when identifying major Taiwanese-American
+communities.
+
+## Q7: Relationship Between Population and Housing
+
+Housing availability is expected to be associated with
+population size. However, differences in occupancy,
+household size, housing characteristics, and institutional
+populations may create variation across census tracts.
+
+A scatterplot, Pearson correlation coefficient, and
+linear regression model are used to examine whether
+this relationship is approximately linear.
+
+```{r q7-prepare-housing-analysis}
+housing_analysis <- nyc_tract_integrated |>
+  st_drop_geometry() |>
+  filter(
+    !is.na(total),
+    !is.na(unitsres),
+    unitsres > 0
+  )
+
+housing_correlation <- cor(
+  housing_analysis$total,
+  housing_analysis$unitsres
+)
+
+housing_model <- lm(
+  total ~ unitsres,
+  data = housing_analysis
+)
+
+housing_r_squared <- summary(
+  housing_model
+)$r.squared
+```
+
+```{r q7-population-housing-plot}
+ggplot(
+  housing_analysis,
+  aes(
+    x = unitsres,
+    y = total
+  )
+) +
+  geom_point(
+    color = primary_color,
+    alpha = 0.35,
+    size = 1.5
+  ) +
+  geom_smooth(
+    aes(color = "Linear regression"),
+    method = "lm",
+    se = FALSE,
+    linewidth = 1
+  ) +
+  geom_smooth(
+    aes(color = "LOESS smoothing"),
+    method = "loess",
+    se = FALSE,
+    linewidth = 1,
+    linetype = "dashed"
+  ) +
+  scale_color_manual(
+    values = c(
+      "Linear regression" = accent_color,
+      "LOESS smoothing" = "#D97706"
+    )
+  ) +
+  scale_x_continuous(
+    labels = scales::label_comma()
+  ) +
+  scale_y_continuous(
+    labels = scales::label_comma()
+  ) +
+  labs(
+    title = "Does Greater Housing Supply Correspond to More Residents?",
+    subtitle = "Population and residential units across NYC census tracts",
+    x = "Number of residential units",
+    y = "Total population",
+    color = "Fitted relationship",
+    caption = "Sources: 2024 ACS and NYC PLUTO"
+  ) +
+  theme(
+    legend.position = "bottom"
+  )
+```
+
+The Pearson correlation coefficient between population
+and residential units is
+**`r round(housing_correlation, 2)`**.
+
+The linear regression model produces an R-squared value
+of **`r round(housing_r_squared, 2)`**, indicating that
+approximately
+`r scales::percent(housing_r_squared, accuracy = 0.1)`
+of the observed variation in tract population is
+accounted for by the linear relationship with the
+number of residential units.
+
+```{r q7-housing-model-comparison}
+housing_analysis <- housing_analysis |>
+  mutate(
+    predicted_population = predict(housing_model),
+    residual = total - predicted_population
+  )
+
+housing_analysis |>
+  arrange(desc(abs(residual))) |>
+  slice_head(n = 5) |>
+  select(
+    bct2020,
+    NTAName,
+    unitsres,
+    total,
+    predicted_population,
+    residual
+  ) |>
+  gt() |>
+  tab_header(
+    title = "Tracts with the Largest Model Deviations"
+  ) |>
+  cols_label(
+    bct2020 = "Census Tract",
+    NTAName = "Neighborhood",
+    unitsres = "Residential Units",
+    total = "Actual Population",
+    predicted_population = "Predicted Population",
+    residual = "Difference"
+  ) |>
+  fmt_number(
+    columns = c(
+      unitsres,
+      total,
+      predicted_population,
+      residual
+    ),
+    decimals = 0
+  ) |>
+  tab_options(
+    heading.background.color = primary_color
+  )
+```
+
+The differences between actual and predicted populations
+highlight census tracts where housing supply alone
+does not fully describe population size.
+
+Differences in household size, vacancy rates, group
+quarters, and building characteristics may contribute
+to these deviations.
+
+This analysis demonstrates an association rather than
+a causal relationship between housing availability
+and population.
+
+## Q8: Neighborhoods with the Tallest Buildings
+
+Building height is measured using the number of floors
+reported in PLUTO.
+
+The maximum number of floors identifies the tallest
+reported building within each neighborhood, while the
+95th percentile provides an additional indication of
+the neighborhood's high-rise building characteristics.
+
+```{r q8-nta-building-heights}
+nta_building_height <- nyc_pluto |>
+  filter(
+    !is.na(bct2020),
+    !is.na(numfloors),
+    numfloors > 0
+  ) |>
+  mutate(
+    bct2020 = str_pad(
+      bct2020,
+      width = 7,
+      side = "left",
+      pad = "0"
+    )
+  ) |>
+  left_join(
+    tract_lookup |>
+      select(
+        bct2020,
+        NTA2020,
+        NTAName,
+        BoroName
+      ),
+    by = "bct2020"
+  ) |>
+  filter(!is.na(NTA2020)) |>
+  group_by(NTA2020, NTAName, BoroName) |>
+  summarize(
+    maximum_floors = max(numfloors),
+    percentile_95 = quantile(
+      numfloors,
+      0.95,
+      names = FALSE
+    ),
+    median_floors = median(numfloors),
+    tax_lots = n(),
+    .groups = "drop"
+  ) |>
+  arrange(desc(maximum_floors))
+
+top_building_ntas <- nta_building_height |>
+  slice_head(n = 10)
+```
+
+```{r q8-tallest-building-table}
+top_building_ntas |>
+  select(
+    NTAName,
+    BoroName,
+    maximum_floors,
+    percentile_95,
+    median_floors
+  ) |>
+  gt() |>
+  tab_header(
+    title = "Neighborhoods with the Tallest Buildings",
+    subtitle = "Ranked by maximum reported number of floors"
+  ) |>
+  cols_label(
+    NTAName = "Neighborhood",
+    BoroName = "Borough",
+    maximum_floors = "Maximum Floors",
+    percentile_95 = "95th Percentile",
+    median_floors = "Median Floors"
+  ) |>
+  fmt_number(
+    columns = c(
+      maximum_floors,
+      percentile_95,
+      median_floors
+    ),
+    decimals = 1
+  ) |>
+  data_color(
+    columns = maximum_floors,
+    palette = c("#E8F6F8", "#64CCC5", "#176B87")
+  ) |>
+  tab_source_note(
+    source_note = "Source: NYC Open Data - PLUTO"
+  ) |>
+  tab_options(
+    heading.background.color = primary_color
+  )
+```
+
+The neighborhood with the tallest reported building is
+**`r top_building_ntas$NTAName[1]`**, located in
+`r top_building_ntas$BoroName[1]`, with a maximum
+reported height of
+**`r top_building_ntas$maximum_floors[1]` floors**.
+
+Comparing maximum and median floor counts helps
+distinguish neighborhoods characterized by isolated
+skyscrapers from those with generally taller buildings.
+
+The height statistics are based on tax lot records
+rather than a complete inventory of individual buildings.
+
+
+## Q9: Geographic Population Density Across NYC
+
+Geographic population density is measured as the number
+of residents per square kilometer of land area.
+
+Unlike the residential density measures in Question 3,
+this calculation considers the physical land area of
+each census tract.
+
+### Download and Cache Census Tract Land Area
+
+```{r q9-cache-tract-land-area}
+if (!file.exists("data/mp03/nyc_tract_land_area.csv")) {
+
+  tract_land_area <- map_dfr(
+    nyc_counties,
+    function(county_name) {
+
+      tigris::tracts(
+        state = nyc_state,
+        county = county_name,
+        year = acs_year,
+        cb = TRUE
+      ) |>
+        st_drop_geometry() |>
+        select(GEOID, ALAND)
+    }
+  )
+
+  write_csv(
+    tract_land_area,
+    "data/mp03/nyc_tract_land_area.csv"
+  )
+}
+
+tract_land_area <- read_csv(
+  "data/mp03/nyc_tract_land_area.csv",
+  col_types = cols(GEOID = col_character())
+)
+```
+
+### Calculate Population Density
+
+```{r q9-geographic-density}
+nyc_density_sf <- nyc_tract_population |>
+  left_join(
+    tract_land_area,
+    by = "GEOID"
+  ) |>
+  mutate(
+    area_sqkm = ALAND / 1000000,
+    population_density = if_else(
+      area_sqkm > 0,
+      total / area_sqkm,
+      NA_real_
+    )
+  )
+```
+
+### Visualize Population Density
+
+```{r q9-population-density-map}
+#| fig-width: 9
+#| fig-height: 8
+
+ggplot(nyc_density_sf) +
+  geom_sf(
+    aes(fill = population_density),
+    color = NA
+  ) +
+  scale_fill_gradient(
+    low = "#E8F6F8",
+    high = accent_color,
+    trans = "sqrt",
+    labels = scales::label_comma(),
+    na.value = "grey85"
+  ) +
+  labs(
+    title = "How Densely Populated Is New York City?",
+    subtitle = "Residents per square kilometer of land area",
+    fill = "Residents\nper sq. km",
+    caption = "Source: 2024 ACS and Census geographic data"
+  ) +
+  theme_void(base_size = 12) +
+  theme(
+    plot.title = element_text(
+      face = "bold",
+      size = 16
+    ),
+    plot.subtitle = element_text(
+      color = "grey40"
+    ),
+    plot.caption = element_text(
+      color = "grey50",
+      size = 9
+    ),
+    legend.position = "right",
+    plot.margin = margin(15, 15, 15, 15)
+  )
+```
+
+Darker areas indicate higher population densities, while
+grey areas represent unavailable or undefined density
+measurements.
+
+A square-root color transformation is applied to improve
+visual differentiation between census tracts with moderate
+and high population densities. The legend retains the
+original population density units.
+
+## Q10: Population Living in Primarily Commercial Areas
+
+There is no single definition of a primarily commercial
+neighborhood. For this analysis, commercial intensity
+is defined as the proportion of total building floor
+area designated for commercial use.
+
+A sensitivity analysis is conducted using three thresholds
+to examine how the estimated population changes under
+different definitions of commercial intensity.
+
+### Calculate Commercial Intensity
+
+```{r q10-commercial-intensity}
+commercial_tracts <- nyc_tract_integrated |>
+  st_drop_geometry() |>
+  filter(
+    !is.na(total),
+    !is.na(comarea),
+    !is.na(bldgarea),
+    bldgarea > 0
+  ) |>
+  mutate(
+    commercial_share = comarea / bldgarea
+  ) |>
+  filter(
+    commercial_share >= 0,
+    commercial_share <= 1
+  )
+
+nyc_total_population <- sum(
+  nyc_tract_population$total,
+  na.rm = TRUE
+)
+```
+
+### Sensitivity Analysis
+
+```{r q10-commercial-sensitivity}
+commercial_thresholds <- c(
+  0.50,
+  0.60,
+  0.75
+)
+
+commercial_sensitivity <- map_dfr(
+  commercial_thresholds,
+  function(threshold) {
+
+    qualifying_tracts <- commercial_tracts |>
+      filter(commercial_share >= threshold)
+
+    tibble(
+      threshold = threshold,
+      census_tracts = nrow(qualifying_tracts),
+      population = sum(
+        qualifying_tracts$total,
+        na.rm = TRUE
+      )
+    )
+  }
+) |>
+  mutate(
+    population_share = population /
+      nyc_total_population
+  )
+```
+
+```{r q10-commercial-sensitivity-table}
+commercial_sensitivity |>
+  gt() |>
+  tab_header(
+    title = "Population Living in Commercial Areas",
+    subtitle = "Sensitivity to alternative commercial floor area thresholds"
+  ) |>
+  cols_label(
+    threshold = "Commercial Threshold",
+    census_tracts = "Number of Tracts",
+    population = "Estimated Population",
+    population_share = "Share of NYC Population"
+  ) |>
+  fmt_percent(
+    columns = threshold,
+    decimals = 0
+  ) |>
+  fmt_percent(
+    columns = population_share,
+    decimals = 2
+  ) |>
+  fmt_number(
+    columns = c(census_tracts, population),
+    decimals = 0
+  ) |>
+  data_color(
+    columns = population,
+    palette = c("#E8F6F8", "#64CCC5", "#176B87")
+  ) |>
+  tab_options(
+    heading.background.color = primary_color
+  )
+```
+
+```{r q10-commercial-sensitivity-plot}
+ggplot(
+  commercial_sensitivity,
+  aes(
+    x = factor(
+      scales::percent(threshold)
+    ),
+    y = population
+  )
+) +
+  geom_col(
+    fill = primary_color,
+    width = 0.6
+  ) +
+  geom_text(
+    aes(
+      label = scales::comma(population)
+    ),
+    vjust = -0.5
+  ) +
+  scale_y_continuous(
+    labels = scales::label_comma(),
+    expand = expansion(mult = c(0, 0.15))
+  ) +
+  labs(
+    title = "How Many New Yorkers Live in Commercial Areas?",
+    subtitle = "Comparison across three commercial intensity thresholds",
+    x = "Minimum commercial floor area share",
+    y = "Estimated population",
+    caption = "Sources: 2024 ACS and NYC PLUTO"
+  ) +
+  theme(
+    panel.grid.major.x = element_blank()
+  )
+```
+
+Using the primary definition of at least 50% commercial
+floor area, approximately
+**`r scales::comma(commercial_sensitivity$population[1])` New Yorkers**
+live in primarily commercial census tracts.
+
+This represents
+**`r scales::percent(commercial_sensitivity$population_share[1], accuracy = 0.01)`**
+of NYC's estimated total population.
+
+Under the stricter 75% commercial threshold, the
+estimated population becomes
+`r scales::comma(commercial_sensitivity$population[3])`.
+
+Tracts with usable commercial intensity measurements
+account for
+`r scales::percent(sum(commercial_tracts$total) / nyc_total_population, accuracy = 0.1)`
+of NYC's estimated population.
+
+::: {.callout-note}
+## Interpretation
+
+The sensitivity analysis demonstrates how the estimated
+population living in commercial areas depends on the
+definition of commercial intensity.
+
+Residents living in commercially oriented census tracts
+do not necessarily live inside commercial buildings.
+Mixed-use development allows residential and commercial
+activities to coexist within the same geographic area.
+
+Tracts without usable building area measurements are not
+classified, so the estimated shares should be interpreted
+in light of the reported data coverage.
+:::
+
+# Task 7: Atlas of American Communities Entry
+
+## Across the Pacific: The Geography of Taiwanese-American Communities
+
+```{r atlas-summary-calculations}
+#| include: false
+
+atlas_metros <- metro_population |>
+  filter(!is.na(taiwanese)) |>
+  arrange(desc(taiwanese)) |>
+  mutate(
+    metro_name = str_remove(NAME, " Metro Area$"),
+    national_share = taiwanese / us_taiwanese_total
+  )
+
+atlas_top_metros <- atlas_metros |>
+  slice_head(n = 5)
+
+atlas_top_ntas <- nyc_nta_population |>
+  st_drop_geometry() |>
+  filter(
+    total > 0,
+    !is.na(taiwanese)
+  ) |>
+  arrange(desc(taiwanese)) |>
+  slice_head(n = 5)
+
+atlas_boroughs <- nyc_tract_population |>
+  st_drop_geometry() |>
+  mutate(
+    borough = case_when(
+      str_sub(GEOID, 3, 5) == "061" ~ "Manhattan",
+      str_sub(GEOID, 3, 5) == "005" ~ "Bronx",
+      str_sub(GEOID, 3, 5) == "047" ~ "Brooklyn",
+      str_sub(GEOID, 3, 5) == "081" ~ "Queens",
+      str_sub(GEOID, 3, 5) == "085" ~ "Staten Island"
+    )
+  ) |>
+  group_by(borough) |>
+  summarize(
+    taiwanese = sum(taiwanese, na.rm = TRUE),
+    total = sum(total, na.rm = TRUE),
+    .groups = "drop"
+  ) |>
+  mutate(
+    taiwanese_share = taiwanese / total,
+    city_share = taiwanese / nyc_taiwanese_total
+  ) |>
+  arrange(desc(taiwanese))
+
+atlas_top_borough <- atlas_boroughs |>
+  slice_head(n = 1)
+
+atlas_nyc_share <- nyc_taiwanese_total /
+  sum(nyc_tract_population$total, na.rm = TRUE)
+
+atlas_top5_national_share <- sum(
+  atlas_top_metros$national_share,
+  na.rm = TRUE
+)
+```
+
+### From Taiwan to the United States
+
+For many Taiwanese immigrants, the journey to the United
+States began with the pursuit of education, professional
+opportunities, and a different future. As someone from
+Taiwan who also came to New York to pursue higher education,
+I find this history particularly meaningful. It raises a
+question that goes beyond population statistics: where
+have Taiwanese Americans built their communities, and
+what might explain the places they call home?
+
+Taiwanese immigration to the United States expanded
+significantly following the Immigration and Nationality
+Act of 1965, which eliminated the national-origin quota
+system and expanded immigration opportunities through
+employment and family reunification.
+
+During the 1960s and 1970s, many Taiwanese immigrants
+arrived as graduate students, particularly in science
+and engineering, and remained in the United States after
+finding professional employment. Later migration also
+included entrepreneurs and family members. Educational
+institutions, employment opportunities, and established
+community networks became important influences on where
+Taiwanese immigrants settled
+([History of Taiwanese American, 2021](https://taiwaneseamericanhistory.org/our-journeys-347/)).
+
+These historical experiences provide useful context for
+understanding the geographic distribution of Taiwanese
+Americans today.
+
+### Taiwanese-American Communities Across the United States
+
+According to the 2024 American Community Survey five-year
+estimates, approximately
+**`r scales::comma(us_taiwanese_total)` residents**
+across the United States identify as Taiwanese, either
+alone or in combination with other groups.
+
+The metropolitan area with the largest estimated Taiwanese
+population is **`r atlas_top_metros$metro_name[1]`**,
+with approximately
+`r scales::comma(atlas_top_metros$taiwanese[1])`
+Taiwanese residents. This represents
+`r scales::percent(atlas_top_metros$national_share[1], accuracy = 0.1)`
+of the entire Taiwanese population in the United States.
+
+Together, the five metropolitan areas with the largest
+Taiwanese populations account for approximately
+**`r scales::percent(atlas_top5_national_share, accuracy = 0.1)`**
+of the national Taiwanese population estimate.
+
+```{r atlas-national-map-data}
+#| include: false
+
+# Download and cache state boundaries for the national map
+if (!file.exists("data/mp03/us_states_geometry.gpkg")) {
+
+  us_states <- tigris::states(
+    year = acs_year,
+    cb = TRUE
+  )
+
+  st_write(
+    us_states,
+    "data/mp03/us_states_geometry.gpkg",
+    quiet = TRUE
+  )
+}
+
+us_states <- st_read(
+  "data/mp03/us_states_geometry.gpkg",
+  quiet = TRUE
+)
+
+# Retain the contiguous United States
+us_states_contiguous <- us_states |>
+  filter(
+    !STUSPS %in% c(
+      "AK", "HI", "PR", "GU",
+      "VI", "AS", "MP"
+    )
+  ) |>
+  st_transform(5070)
+
+# Prepare metropolitan locations
+atlas_metro_points <- cbsa_population_sf |>
+  filter(
+    GEOID %in% atlas_metros$GEOID,
+    !is.na(taiwanese),
+    taiwanese > 0
+  ) |>
+  st_transform(5070) |>
+  st_point_on_surface()
+
+# Retain locations within the contiguous US
+atlas_metro_points <- st_filter(
+  atlas_metro_points,
+  us_states_contiguous
+) |>
+  arrange(desc(taiwanese)) |>
+  mutate(
+    metro_label = str_remove(NAME, " Metro Area$")
+  )
+
+atlas_metro_labels <- atlas_metro_points |>
+  slice_head(n = 5)
+```
+
+```{r atlas-national-population-map}
+#| fig-width: 11
+#| fig-height: 7
+#| fig-cap: "The geographic distribution of Taiwanese-American communities across metropolitan areas in the contiguous United States."
+
+ggplot() +
+  geom_sf(
+    data = us_states_contiguous,
+    fill = "#F2F5F6",
+    color = "#C5CDD1",
+    linewidth = 0.3
+  ) +
+  geom_sf(
+    data = atlas_metro_points,
+    aes(size = taiwanese),
+    color = primary_color,
+    alpha = 0.55
+  ) +
+  geom_sf_text(
+    data = atlas_metro_labels,
+    aes(label = metro_label),
+    size = 2.8,
+    color = accent_color,
+    fontface = "bold",
+    check_overlap = TRUE,
+    nudge_y = 120000
+  ) +
+  scale_size_area(
+    max_size = 16,
+    labels = scales::label_comma(),
+    name = "Taiwanese\nPopulation"
+  ) +
+  labs(
+    title = "Across the Pacific, Across America",
+    subtitle = paste(
+      "Estimated Taiwanese population",
+      "by metropolitan area"
+    ),
+    caption = paste(
+      "Source: 2024 ACS Five-Year Estimates",
+      "| Contiguous United States"
+    )
+  ) +
+  theme_void(base_size = 12) +
+  theme(
+    plot.title = element_text(
+      face = "bold",
+      size = 18,
+      color = accent_color
+    ),
+    plot.subtitle = element_text(
+      color = "grey40",
+      size = 11
+    ),
+    plot.caption = element_text(
+      color = "grey50",
+      size = 9
+    ),
+    legend.position = "bottom",
+    plot.margin = margin(15, 15, 15, 15)
+  )
+```
+
+The map illustrates the distribution of Taiwanese-American
+communities beyond New York. Larger circles represent
+metropolitan areas with greater estimated Taiwanese
+populations.
+
+However, population size does not necessarily reflect
+the relative prominence of a community within a city.
+Outside New York, the metropolitan area with the highest
+Taiwanese population share is
+**`r top_taiwanese_metros$metro_name[1]`**, where Taiwanese
+residents account for approximately
+`r scales::percent(top_taiwanese_metros$taiwanese_share[1], accuracy = 0.01)`
+of the total metropolitan population.
+
+This distinction highlights two different dimensions
+of community geography: where the greatest number of
+Taiwanese Americans live and where Taiwanese identity
+is most concentrated within the broader population.
+
+### Finding Home in New York City
+
+New York City has long been an important destination
+for immigrants arriving from different parts of the world,
+and Taiwanese immigrants have contributed to the city's
+cultural, economic, and social development.
+
+Flushing, Queens, holds particular historical significance.
+Beginning in the 1960s and 1970s, Taiwanese immigrants
+helped transform the neighborhood through the establishment
+of businesses, cultural organizations, and residential
+communities. The neighborhood became associated with
+the name "Little Taipei" before developing into the
+broader multicultural community known today
+([The Localized History Project](https://localizedhistoryproject.org/exhibits/flushings-little-taipei-and-faultlines-growth/text)).
+
+The 2024 ACS estimates suggest that NYC is home to
+approximately **`r scales::comma(nyc_taiwanese_total)`
+Taiwanese residents**, representing
+`r scales::percent(atlas_nyc_share, accuracy = 0.01)`
+of the city's population and
+`r scales::percent(nyc_national_share, accuracy = 0.01)`
+of the Taiwanese population nationwide.
+
+Among the five boroughs, **`r atlas_top_borough$borough`**
+has the largest estimated Taiwanese population, with
+approximately
+`r scales::comma(atlas_top_borough$taiwanese)` residents.
+This borough alone accounts for
+**`r scales::percent(atlas_top_borough$city_share, accuracy = 0.1)`**
+of NYC's Taiwanese population estimate.
+
+```{r atlas-nyc-neighborhood-labels}
+#| include: false
+
+atlas_nta_labels <- nyc_nta_population |>
+  filter(
+    NTA2020 %in% atlas_top_ntas$NTA2020
+  ) |>
+  st_point_on_surface()
+```
+
+```{r atlas-nyc-population-map}
+#| fig-width: 10
+#| fig-height: 9
+#| fig-cap: "Taiwanese population concentration across NYC neighborhoods, with the five largest estimated Taiwanese communities labeled."
+
+ggplot(nyc_nta_population) +
+  geom_sf(
+    aes(fill = taiwanese_share),
+    color = "white",
+    linewidth = 0.15
+  ) +
+  geom_sf_label(
+    data = atlas_nta_labels,
+    aes(label = str_wrap(NTAName, width = 20)),
+    size = 2.6,
+    color = accent_color,
+    fill = "white",
+    label.padding = unit(0.15, "lines"),
+    alpha = 0.9
+  ) +
+  scale_fill_gradient(
+    low = "#E8F6F8",
+    high = accent_color,
+    trans = "sqrt",
+    labels = scales::label_percent(
+      accuracy = 0.1
+    ),
+    na.value = "grey85"
+  ) +
+  labs(
+    title = "Finding Home in New York City",
+    subtitle = "Taiwanese population share by neighborhood",
+    fill = "Taiwanese\nPopulation Share",
+    caption = paste(
+      "Sources: 2024 ACS Five-Year Estimates",
+      "and NYC Department of City Planning"
+    )
+  ) +
+  theme_void(base_size = 12) +
+  theme(
+    plot.title = element_text(
+      face = "bold",
+      size = 18,
+      color = accent_color
+    ),
+    plot.subtitle = element_text(
+      color = "grey40"
+    ),
+    plot.caption = element_text(
+      color = "grey50",
+      size = 9
+    ),
+    legend.position = "right",
+    plot.margin = margin(15, 15, 15, 15)
+  )
+```
+
+At the neighborhood level,
+**`r atlas_top_ntas$NTAName[1]`** has the largest estimated
+Taiwanese population, with approximately
+`r scales::comma(atlas_top_ntas$taiwanese[1])` residents.
+
+The five neighborhoods with the largest Taiwanese
+populations collectively contain approximately
+`r scales::percent(sum(atlas_top_ntas$taiwanese) / nyc_taiwanese_total, accuracy = 0.1)`
+of NYC's estimated Taiwanese population.
+
+```{r atlas-borough-population-table}
+atlas_boroughs |>
+  select(
+    borough,
+    taiwanese,
+    taiwanese_share,
+    city_share
+  ) |>
+  gt() |>
+  tab_header(
+    title = "Taiwanese Communities Across NYC's Five Boroughs"
+  ) |>
+  cols_label(
+    borough = "Borough",
+    taiwanese = "Taiwanese Population",
+    taiwanese_share = "Share of Borough Population",
+    city_share = "Share of NYC Taiwanese Population"
+  ) |>
+  fmt_number(
+    columns = taiwanese,
+    decimals = 0
+  ) |>
+  fmt_percent(
+    columns = c(taiwanese_share, city_share),
+    decimals = 2
+  ) |>
+  data_color(
+    columns = city_share,
+    palette = c(
+      "#E8F6F8",
+      "#64CCC5",
+      "#176B87"
+    )
+  ) |>
+  tab_source_note(
+    source_note = "Source: 2024 ACS Five-Year Estimates"
+  ) |>
+  tab_options(
+    heading.background.color = primary_color
+  )
+```
+
+Although historical neighborhoods such as Flushing remain
+important to understanding Taiwanese-American identity,
+residential population estimates capture only one aspect
+of community life. People may live in one neighborhood
+while working, studying, shopping, or participating in
+cultural activities in another.
+
+### Beyond the Numbers
+
+What makes a community is not necessarily the number
+of people living within a particular geographic boundary.
+Restaurants, cultural organizations, religious institutions,
+student associations, and personal relationships can
+connect people across neighborhoods and metropolitan
+areas.
+
+The geographic distribution of Taiwanese Americans
+reflects a history of migration shaped by educational
+aspirations, professional opportunities, family decisions,
+and the search for belonging. However, the Census data
+used in this project provide a contemporary demographic
+snapshot rather than direct evidence of why individuals
+chose particular destinations.
+
+As a Taiwanese student currently pursuing graduate
+education in New York, I see a connection between my
+own experience and the experiences of earlier generations
+who crossed the Pacific in pursuit of new opportunities.
+Their journeys helped establish communities that continue
+to evolve as new generations arrive.
+
+Ultimately, the Taiwanese-American story is not simply
+about where people live. It is also about how individuals
+maintain connections to their cultural backgrounds while
+building new lives and contributing to the places they
+now call home.
+
+::: {style="text-align: center; margin-top: 40px; margin-bottom: 30px;"}
+
+![](images/mp03/statue-of-liberty.jpeg){width=65%}
+
+::: {style="font-family: Georgia, serif; font-size: 1.3em; font-style: italic; color: #053B50; margin-top: 20px;"}
+
+"Give me your tired, your poor,  
+Your huddled masses yearning to breathe free."
+
+:::
+
+::: {style="font-size: 0.9em; color: #666666;"}
+
+— Emma Lazarus, *The New Colossus* (1883)
+
+:::
+
+:::
+
+Across generations, Taiwanese immigrants have brought their aspirations, traditions, and experiences to the United States. Their stories form one chapter of the broader American immigration story, a story that continues to be written today.
+
+::: {.callout-note}
+## A Note on Population Estimates
+
+This analysis defines Taiwanese residents using ACS
+variable B02018_008, representing Taiwanese identity
+alone or in combination with other groups.
+
+These estimates do not necessarily capture every
+individual with Taiwanese ancestry, nor do they distinguish
+between immigrants, US-born descendants, citizens, and
+noncitizens.
+
+Neighborhood-level estimates are also subject to sampling
+uncertainty and the geographic approximation introduced
+by aggregating census tracts to NTAs.
+:::
+
+### Sources and References
+
+**Demographic and geographic data**
+
+- [U.S. Census Bureau. 2024 American Community Survey,
+  Five-Year Estimates.](https://www.census.gov/programs-surveys/acs)
+
+- [U.S. Census Bureau. Table B02018: Asian Alone or
+  in Any Combination by Selected Groups.](https://api.census.gov/data/2024/acs/acs5/groups/B02018.html)
+
+- [NYC Department of City Planning. Neighborhood
+  Tabulation Areas.](https://www.nyc.gov/content/planning/pages/resources/datasets/neighborhood-tabulation)
+
+- [NYC Open Data. Primary Land Use Tax Lot Output
+  (PLUTO).](https://data.cityofnewyork.us/City-Government/Primary-Land-Use-Tax-Lot-Output-PLUTO-/64uk-42ks/about_data)
+
+**Historical references**
+
+- [History of Taiwanese American (2021). Going to
+  America: An Overview on Taiwanese Migration to
+  the US.](https://taiwaneseamericanhistory.org/our-journeys-347/)
+
+- [The Localized History Project. Flushing's Little
+  Taipei and the Faultlines of Growth.](https://localizedhistoryproject.org/exhibits/flushings-little-taipei-and-faultlines-growth/text)
+
+- [TaiwaneseAmerican.org (2011). The Taiwanese American
+  Story: A History in Progress.](https://www.taiwaneseamerican.org/2011/05/the-taiwanese-american-story-a-history-in-progress/)
+
+
+# Extra Credit Opportunities
+
+## Extra Credit Opportunity #01: Interactive Graphics
+
+Interactive visualizations allow readers to explore demographic
+patterns beyond what can be displayed in static charts and maps.
+This section incorporates interactive tooltips, geographic
+exploration, and linked visualizations using the `ggiraph`
+and `patchwork` packages.
+
+```{r ec-setup}
+#| message: false
+#| warning: false
+
+library(ggiraph)
+library(patchwork)
+```
+
+### Interactive Metropolitan Population Comparison
+
+The following interactive bar chart compares the five metropolitan
+areas with the highest Taiwanese population shares outside New York.
+
+Readers can hover over individual bars to examine population
+estimates, population shares, and associated margins of error.
+
+```{r ec-interactive-bar-chart}
+#| fig-width: 10
+#| fig-height: 5
+
+ec_metros <- top_taiwanese_metros |>
+  mutate(
+    tooltip = paste0(
+      metro_name,
+      "\nTaiwanese population: ",
+      scales::comma(taiwanese),
+      "\nTotal population: ",
+      scales::comma(total),
+      "\nTaiwanese population share: ",
+      scales::percent(taiwanese_share, accuracy = 0.01),
+      "\nPopulation margin of error: ±",
+      scales::comma(taiwanese_moe)
+    )
+  )
+
+ec_bar_plot <- ggplot(
+  ec_metros,
+  aes(
+    x = reorder(metro_name, taiwanese_share),
+    y = taiwanese_share
+  )
+) +
+  geom_col_interactive(
+    aes(
+      tooltip = tooltip,
+      data_id = GEOID
+    ),
+    fill = primary_color,
+    width = 0.65
+  ) +
+  coord_flip() +
+  scale_y_continuous(
+    labels = scales::label_percent(accuracy = 0.1),
+    expand = expansion(mult = c(0, 0.1))
+  ) +
+  labs(
+    title = "Where Are Taiwanese Americans Most Concentrated?",
+    subtitle = "Top five metropolitan areas outside New York",
+    x = NULL,
+    y = "Taiwanese population share",
+    caption = "Source: 2024 ACS Five-Year Estimates"
+  ) +
+  theme(
+    panel.grid.major.y = element_blank(),
+    plot.title = element_text(face = "bold"),
+    plot.title.position = "plot"
+  )
+
+girafe(
+  ggobj = ec_bar_plot,
+  width_svg = 10,
+  height_svg = 5,
+  options = list(
+    opts_hover(
+      css = "fill:#64CCC5;cursor:pointer;"
+    ),
+    opts_hover_inv(
+      css = "opacity:0.4;"
+    ),
+    opts_tooltip(
+      css = paste0(
+        "background-color:#FFFFFF;",
+        "color:#053B50;",
+        "padding:12px;",
+        "border-radius:6px;",
+        "border:1px solid #176B87;"
+      )
+    ),
+    opts_sizing(rescale = TRUE)
+  )
+)
+```
+
+*Hover over each bar to explore the underlying population
+estimates and their associated margins of error.*
+
+Although the metropolitan rankings are based on estimated
+population shares, the interactive tooltips provide additional
+context about absolute population sizes and sampling uncertainty.
+This helps readers distinguish between a large community and
+a highly concentrated community.
+
+### Interactive Map of Taiwanese Communities in NYC
+
+The static neighborhood maps presented earlier highlight the
+overall geographic distribution of Taiwanese residents.
+
+The following interactive map allows readers to explore
+individual neighborhoods without overcrowding the map with labels.
+
+```{r ec-interactive-nyc-map}
+#| fig-width: 10
+#| fig-height: 9
+
+ec_nta <- nyc_nta_population |>
+  mutate(
+    tooltip = paste0(
+      NTAName,
+      "\nBorough: ", BoroName,
+      "\nTotal population: ",
+      scales::comma(total),
+      "\nTaiwanese population: ",
+      scales::comma(taiwanese),
+      "\nTaiwanese population share: ",
+      scales::percent(taiwanese_share, accuracy = 0.01)
+    )
+  )
+
+ec_nta_map <- ggplot(ec_nta) +
+  geom_sf_interactive(
+    aes(
+      fill = taiwanese_share,
+      tooltip = tooltip,
+      data_id = NTA2020
+    ),
+    color = "white",
+    linewidth = 0.15
+  ) +
+  scale_fill_gradient(
+    low = "#E8F6F8",
+    high = accent_color,
+    trans = "sqrt",
+    labels = scales::label_percent(accuracy = 0.1),
+    na.value = "grey85"
+  ) +
+  labs(
+    title = "Explore Taiwanese Communities in NYC",
+    subtitle = "Hover over a neighborhood to examine its population",
+    fill = "Taiwanese\nPopulation Share",
+    caption = paste(
+      "Sources: 2024 ACS Five-Year Estimates",
+      "and NYC Department of City Planning"
+    )
+  ) +
+  theme_void(base_size = 12) +
+  theme(
+    plot.title = element_text(
+      face = "bold",
+      size = 17,
+      color = accent_color
+    ),
+    plot.subtitle = element_text(
+      color = "grey40",
+      size = 11
+    ),
+    plot.caption = element_text(
+      color = "grey50",
+      size = 9
+    ),
+    legend.position = "right",
+    plot.margin = margin(15, 15, 15, 15)
+  )
+
+girafe(
+  ggobj = ec_nta_map,
+  width_svg = 10,
+  height_svg = 9,
+  options = list(
+    opts_hover(
+      css = paste0(
+        "stroke:#D97706;",
+        "stroke-width:2px;",
+        "cursor:pointer;"
+      )
+    ),
+    opts_hover_inv(
+      css = "opacity:0.5;"
+    ),
+    opts_tooltip(
+      css = paste0(
+        "background-color:#FFFFFF;",
+        "color:#053B50;",
+        "padding:12px;",
+        "border-radius:6px;",
+        "border:1px solid #176B87;"
+      )
+    ),
+    opts_zoom(max = 5),
+    opts_sizing(rescale = TRUE)
+  )
+)
+```
+
+*Hover over individual neighborhoods to examine their demographic
+characteristics. Use the zoom controls to explore smaller
+geographic areas.*
+
+The interactive map is particularly useful because neighborhoods
+with similar population shares may have substantially different
+population sizes. Providing both measurements through tooltips
+makes the geographic patterns easier to interpret.
+
+### Linked Interactive Visualization: Geography and Population
+
+Geographic location and population size provide complementary
+perspectives on Taiwanese-American settlement.
+
+The following visualization combines a metropolitan population
+map and a population ranking using the `patchwork` package.
+
+Both panels share the same CBSA identifier through the `data_id`
+aesthetic, allowing corresponding metropolitan areas to be
+highlighted simultaneously.
+
+```{r ec-prepare-linked-data}
+ec_linked_metros <- atlas_metro_points |>
+  filter(
+    !is.na(taiwanese),
+    taiwanese > 0
+  ) |>
+  arrange(desc(taiwanese)) |>
+  slice_head(n = 10) |>
+  mutate(
+    short_name = str_remove(metro_label, ",.*$"),
+    short_name = word(short_name, 1, sep = fixed("-")),
+    tooltip = paste0(
+      metro_label,
+      "\nTaiwanese population: ",
+      scales::comma(taiwanese),
+      "\nTotal population: ",
+      scales::comma(total),
+      "\nTaiwanese population share: ",
+      scales::percent(taiwanese_share, accuracy = 0.01),
+      "\nPopulation margin of error: ±",
+      scales::comma(taiwanese_moe)
+    )
+  )
+```
+
+```{r ec-linked-map}
+ec_linked_map <- ggplot() +
+  geom_sf(
+    data = us_states_contiguous,
+    fill = "#F2F5F6",
+    color = "#C5CDD1",
+    linewidth = 0.3
+  ) +
+  geom_sf_interactive(
+    data = ec_linked_metros,
+    aes(
+      size = taiwanese,
+      tooltip = tooltip,
+      data_id = GEOID
+    ),
+    shape = 21,
+    fill = primary_color,
+    color = accent_color,
+    alpha = 0.8
+  ) +
+  scale_size_area(
+    max_size = 14,
+    labels = scales::label_comma()
+  ) +
+  labs(
+    title = "Geographic Distribution"
+  ) +
+  theme_void(base_size = 12) +
+  theme(
+    legend.position = "none",
+    plot.title = element_text(
+      face = "bold",
+      size = 13
+    )
+  )
+```
+
+```{r ec-linked-bar}
+ec_linked_bar <- ggplot(
+  st_drop_geometry(ec_linked_metros),
+  aes(
+    x = reorder(short_name, taiwanese),
+    y = taiwanese
+  )
+) +
+  geom_col_interactive(
+    aes(
+      tooltip = tooltip,
+      data_id = GEOID
+    ),
+    fill = primary_color,
+    width = 0.65
+  ) +
+  coord_flip() +
+  scale_y_continuous(
+    labels = scales::label_comma(),
+    expand = expansion(mult = c(0, 0.1))
+  ) +
+  labs(
+    title = "Largest Taiwanese Communities",
+    x = NULL,
+    y = "Estimated Taiwanese population"
+  ) +
+  theme(
+    panel.grid.major.y = element_blank(),
+    axis.text.y = element_text(size = 9),
+    plot.title = element_text(
+      face = "bold",
+      size = 13
+    )
+  )
+```
+
+```{r ec-linked-visualization}
+#| fig-width: 13
+#| fig-height: 6.5
+
+ec_linked_visualization <-
+  (ec_linked_map + ec_linked_bar) +
+  plot_layout(
+    widths = c(1.3, 1)
+  ) +
+  plot_annotation(
+    title = "Taiwanese-American Population Centers",
+    subtitle = paste(
+      "Explore the ten largest Taiwanese communities",
+      "in the contiguous United States"
+    ),
+    caption = "Source: 2024 ACS Five-Year Estimates",
+    theme = theme(
+      plot.title = element_text(
+        face = "bold",
+        size = 18,
+        color = accent_color
+      ),
+      plot.subtitle = element_text(
+        color = "grey40",
+        size = 11
+      ),
+      plot.caption = element_text(
+        color = "grey50",
+        size = 9
+      )
+    )
+  )
+
+girafe(
+  ggobj = ec_linked_visualization,
+  width_svg = 13,
+  height_svg = 6.5,
+  options = list(
+    opts_hover(
+      css = paste0(
+        "fill:#D97706;",
+        "stroke:#D97706;",
+        "cursor:pointer;"
+      )
+    ),
+    opts_hover_inv(
+      css = "opacity:0.35;"
+    ),
+    opts_tooltip(
+      css = paste0(
+        "background-color:#FFFFFF;",
+        "color:#053B50;",
+        "padding:12px;",
+        "border-radius:6px;",
+        "border:1px solid #176B87;"
+      )
+    ),
+    opts_sizing(rescale = TRUE)
+  )
+)
+```
+
+*Hover over a metropolitan area in either panel to highlight
+its corresponding location or population bar in the other panel.*
+
+This linked visualization allows readers to simultaneously
+explore the geographic location and relative population size
+of major Taiwanese-American communities.
+
+The shared metropolitan identifier connects the two panels,
+making it easier to identify geographic patterns and compare
+population centers across different regions of the United States.
+
+
+## Extra Credit Opportunity #02: Additional Census Tables
+
+### Beyond Population: Education, Income, and Immigration
+
+The historical development of Taiwanese-American communities
+has been associated with educational opportunities, professional
+migration, and established immigrant networks.
+
+The population analysis presented earlier identifies where
+Taiwanese-American communities are located. However, population
+counts alone provide limited information about the socioeconomic
+environments in which these communities exist.
+
+To provide additional context, this section incorporates three
+additional American Community Survey tables covering educational
+attainment, household income, and nativity.
+
+The analysis examines whether metropolitan areas with higher
+Taiwanese population concentrations also exhibit distinctive
+socioeconomic characteristics.
+
+### Additional Census Variables
+
+The following Census tables are used in this analysis.
+
+| Census Table | Description |
+|:-------------|:------------|
+| B15003 | Educational attainment for the population aged 25 and over |
+| B19013 | Median household income in 2024 inflation-adjusted dollars |
+| B05002 | Place of birth by nativity and citizenship status |
+
+Three socioeconomic indicators are constructed from these tables:
+
+- The percentage of adults aged 25 and over holding a
+  bachelor's degree or higher.
+- Median household income in inflation-adjusted 2024 dollars.
+- The percentage of residents who are foreign-born.
+
+These indicators describe the broader metropolitan population,
+rather than Taiwanese residents specifically.
+
+```{r ec-census-variables}
+ec_census_variables <- c(
+  adult_population = "B15003_001",
+  bachelors = "B15003_022",
+  masters = "B15003_023",
+  professional = "B15003_024",
+  doctorate = "B15003_025",
+  median_income = "B19013_001",
+  nativity_total = "B05002_001",
+  foreign_born = "B05002_013"
+)
+```
+
+### Verify Census Variable Definitions
+
+To confirm that the selected variables correspond to the
+intended socioeconomic measurements, Census variable labels
+are retrieved and checked before proceeding with the analysis.
+
+```{r ec-verify-census-variables}
+#| message: false
+
+ec_metadata_cache <- paste0(
+  "data/mp03/ec_census_metadata_",
+  acs_year,
+  ".csv"
+)
+
+if (!file.exists(ec_metadata_cache)) {
+
+  ec_metadata <- load_variables(
+    year = acs_year,
+    dataset = "acs5",
+    cache = TRUE
+  ) |>
+    filter(
+      name %in% unname(ec_census_variables)
+    )
+
+  write_csv(
+    ec_metadata,
+    ec_metadata_cache
+  )
+}
+
+ec_metadata <- read_csv(
+  ec_metadata_cache,
+  show_col_types = FALSE
+)
+
+ec_metadata |>
+  select(
+    name,
+    concept,
+    label
+  ) |>
+  mutate(
+    label = str_remove(label, "^Estimate!!"),
+    label = str_replace_all(label, "!!", " / ")
+  ) |>
+  gt() |>
+  tab_header(
+    title = "Additional Census Variable Definitions",
+    subtitle = "Verified using ACS variable metadata"
+  ) |>
+  cols_label(
+    name = "Variable",
+    concept = "Census Table",
+    label = "Definition"
+  ) |>
+  tab_source_note(
+    source_note = "Source: 2024 ACS Five-Year Estimate metadata"
+  ) |>
+  tab_options(
+    heading.background.color = primary_color,
+    table.font.size = px(12)
+  )
+```
+
+### Download and Cache Additional Census Data
+
+Following the same caching strategy used throughout this project,
+the additional Census estimates are downloaded only when a
+local cached copy is unavailable.
+
+```{r ec-download-socioeconomic-data}
+#| message: false
+#| warning: false
+
+ec_socioeconomic_cache <- paste0(
+  "data/mp03/cbsa_socioeconomic_",
+  acs_year,
+  ".csv"
+)
+
+if (!file.exists(ec_socioeconomic_cache)) {
+
+  ec_socioeconomic_raw <- get_acs(
+    geography = "cbsa",
+    variables = ec_census_variables,
+    year = acs_year,
+    survey = "acs5"
+  )
+
+  write_csv(
+    ec_socioeconomic_raw,
+    ec_socioeconomic_cache
+  )
+}
+
+ec_socioeconomic_raw <- read_csv(
+  ec_socioeconomic_cache,
+  col_types = cols(
+    GEOID = col_character()
+  ),
+  show_col_types = FALSE
+)
+```
+
+### Clean and Integrate Socioeconomic Data
+
+The Census estimates are transformed into wide format,
+allowing each metropolitan area to be represented by one
+observation.
+
+Educational attainment and foreign-born population shares
+are calculated using their appropriate denominators.
+
+```{r ec-clean-socioeconomic-data}
+ec_socioeconomic_summary <- ec_socioeconomic_raw |>
+  select(
+    GEOID,
+    variable,
+    estimate
+  ) |>
+  mutate(
+    estimate = if_else(
+      estimate < 0,
+      NA_real_,
+      estimate
+    )
+  ) |>
+  pivot_wider(
+    names_from = variable,
+    values_from = estimate
+  ) |>
+  mutate(
+    bachelors_or_higher =
+      bachelors +
+      masters +
+      professional +
+      doctorate,
+
+    graduate_or_professional =
+      masters +
+      professional +
+      doctorate,
+
+    education_share = if_else(
+      adult_population > 0,
+      bachelors_or_higher / adult_population,
+      NA_real_
+    ),
+
+    graduate_degree_share = if_else(
+      adult_population > 0,
+      graduate_or_professional / adult_population,
+      NA_real_
+    ),
+
+    foreign_born_share = if_else(
+      nativity_total > 0,
+      foreign_born / nativity_total,
+      NA_real_
+    )
+  )
+```
+
+```{r ec-integrate-socioeconomic-data}
+ec_metro_socioeconomic <- metro_population |>
+  left_join(
+    ec_socioeconomic_summary,
+    by = "GEOID"
+  ) |>
+  mutate(
+    metro_name = str_remove(
+      NAME,
+      " Metro Area$"
+    )
+  )
+```
+
+The socioeconomic estimates are joined to the existing metropolitan
+population dataset using the unique CBSA identifier.
+
+This makes it possible to compare Taiwanese population concentrations
+with educational, economic, and immigration characteristics across
+metropolitan areas.
+
+### Socioeconomic Characteristics of Major Taiwanese Communities
+
+The following table compares the six major Taiwanese-American
+population centers identified in the earlier geographic analysis.
+
+```{r ec-major-metro-table}
+ec_major_metros <- ec_metro_socioeconomic |>
+  filter(
+    GEOID %in% national_distribution$GEOID
+  ) |>
+  arrange(desc(taiwanese))
+
+ec_major_metros |>
+  select(
+    metro_name,
+    taiwanese,
+    taiwanese_share,
+    education_share,
+    graduate_degree_share,
+    median_income,
+    foreign_born_share
+  ) |>
+  gt() |>
+  tab_header(
+    title = "Beyond Population Size",
+    subtitle = paste(
+      "Socioeconomic characteristics of major",
+      "Taiwanese-American population centers"
+    )
+  ) |>
+  cols_label(
+    metro_name = "Metropolitan Area",
+    taiwanese = "Taiwanese Population",
+    taiwanese_share = "Taiwanese Population Share",
+    education_share = "Bachelor's or Higher",
+    graduate_degree_share = "Graduate or Professional Degree",
+    median_income = "Median Household Income",
+    foreign_born_share = "Foreign-born Share"
+  ) |>
+  fmt_number(
+    columns = taiwanese,
+    decimals = 0
+  ) |>
+  fmt_currency(
+    columns = median_income,
+    currency = "USD",
+    decimals = 0
+  ) |>
+  fmt_percent(
+    columns = c(
+      taiwanese_share,
+      education_share,
+      graduate_degree_share,
+      foreign_born_share
+    ),
+    decimals = 2
+  ) |>
+  data_color(
+    columns = c(
+      education_share,
+      graduate_degree_share,
+      foreign_born_share
+    ),
+    palette = c(
+      "#E8F6F8",
+      "#64CCC5",
+      "#176B87"
+    )
+  ) |>
+  tab_source_note(
+    source_note = paste(
+      "Source: 2024 ACS Five-Year Estimates.",
+      "Socioeconomic indicators describe all eligible",
+      "metropolitan residents or households."
+    )
+  ) |>
+  tab_options(
+    heading.background.color = primary_color,
+    table.font.size = px(12)
+  )
+```
+
+```{r ec-major-metro-findings}
+#| include: false
+
+ec_highest_education <- ec_major_metros |>
+  filter(!is.na(education_share)) |>
+  slice_max(
+    order_by = education_share,
+    n = 1,
+    with_ties = FALSE
+  )
+
+ec_highest_income <- ec_major_metros |>
+  filter(!is.na(median_income)) |>
+  slice_max(
+    order_by = median_income,
+    n = 1,
+    with_ties = FALSE
+  )
+
+ec_highest_foreign_born <- ec_major_metros |>
+  filter(!is.na(foreign_born_share)) |>
+  slice_max(
+    order_by = foreign_born_share,
+    n = 1,
+    with_ties = FALSE
+  )
+```
+
+Among the six major Taiwanese-American population centers,
+**`r ec_highest_education$metro_name`** has the highest
+estimated educational attainment, with approximately
+`r scales::percent(ec_highest_education$education_share, accuracy = 0.1)`
+of residents aged 25 and over holding a bachelor's degree
+or higher.
+
+The metropolitan area with the highest median household income
+is **`r ec_highest_income$metro_name`**, with an estimated
+median household income of
+`r scales::dollar(ec_highest_income$median_income, accuracy = 1)`.
+
+Meanwhile, **`r ec_highest_foreign_born$metro_name`** has the
+largest foreign-born population share among these metropolitan
+areas, at approximately
+`r scales::percent(ec_highest_foreign_born$foreign_born_share, accuracy = 0.1)`.
+
+These comparisons provide additional context for understanding
+the educational, economic, and demographic environments in
+which major Taiwanese-American communities are located.
+
+### Comparing Socioeconomic Conditions
+
+To place these six metropolitan areas within a broader context,
+the socioeconomic indicators are also examined across the
+remaining metropolitan areas.
+
+```{r ec-prepare-socioeconomic-comparison}
+ec_comparison <- ec_metro_socioeconomic |>
+  filter(
+    total > 0,
+    !is.na(taiwanese_share)
+  ) |>
+  mutate(
+    community_type = if_else(
+      GEOID %in% ec_major_metros$GEOID,
+      "Major Taiwanese community",
+      "Other metropolitan area"
+    )
+  )
+
+ec_socio_long <- ec_comparison |>
+  select(
+    GEOID,
+    metro_name,
+    taiwanese,
+    taiwanese_share,
+    community_type,
+    education_share,
+    median_income,
+    foreign_born_share
+  ) |>
+  pivot_longer(
+    cols = c(
+      education_share,
+      median_income,
+      foreign_born_share
+    ),
+    names_to = "indicator",
+    values_to = "value"
+  ) |>
+  filter(
+    is.finite(value),
+    is.finite(taiwanese_share)
+  ) |>
+  mutate(
+    tooltip = paste0(
+      metro_name,
+      "\nTaiwanese population: ",
+      scales::comma(taiwanese),
+      "\nTaiwanese population share: ",
+      scales::percent(taiwanese_share, accuracy = 0.01),
+      "\nIndicator: ",
+      recode(
+        indicator,
+        education_share = "Bachelor's degree or higher",
+        median_income = "Median household income",
+        foreign_born_share = "Foreign-born population share"
+      ),
+      "\nValue: ",
+      if_else(
+        indicator == "median_income",
+        scales::dollar(value, accuracy = 1),
+        scales::percent(value, accuracy = 0.1)
+      )
+    )
+  )
+```
+
+### Interactive Socioeconomic Relationships
+
+The following linked scatterplots examine the relationships
+between Taiwanese population concentration and the three
+additional socioeconomic indicators.
+
+Each point represents a metropolitan area. The six major
+Taiwanese-American population centers are highlighted to
+facilitate comparison with other metropolitan areas.
+
+```{r ec-socioeconomic-plot-function}
+ec_make_scatterplot <- function(
+    indicator_name,
+    plot_title,
+    x_title,
+    x_labels,
+    y_title = NULL
+) {
+
+  plot_data <- ec_socio_long |>
+    filter(
+      indicator == indicator_name
+    ) |>
+    arrange(
+      community_type == "Major Taiwanese community"
+    )
+
+  ggplot(
+    plot_data,
+    aes(
+      x = value,
+      y = taiwanese_share
+    )
+  ) +
+    geom_smooth(
+      method = "lm",
+      formula = y ~ x,
+      se = FALSE,
+      color = "grey45",
+      linewidth = 0.6,
+      linetype = "dashed"
+    ) +
+    geom_point_interactive(
+      aes(
+        color = community_type,
+        tooltip = tooltip,
+        data_id = GEOID
+      ),
+      size = 2.5,
+      alpha = 0.7
+    ) +
+    scale_color_manual(
+      values = c(
+        "Major Taiwanese community" = primary_color,
+        "Other metropolitan area" = "#BBC8CD"
+      ),
+      name = NULL
+    ) +
+    scale_x_continuous(
+      labels = x_labels
+    ) +
+    scale_y_continuous(
+      labels = scales::label_percent(accuracy = 0.1)
+    ) +
+    labs(
+      title = plot_title,
+      x = x_title,
+      y = y_title
+    ) +
+    theme(
+      plot.title = element_text(
+        face = "bold",
+        size = 12
+      ),
+      axis.title = element_text(
+        size = 10
+      ),
+      axis.text = element_text(
+        size = 9
+      ),
+      legend.position = "bottom"
+    )
+}
+```
+
+```{r ec-socioeconomic-scatterplots}
+#| fig-width: 14
+#| fig-height: 5.5
+
+ec_education_plot <- ec_make_scatterplot(
+  indicator_name = "education_share",
+  plot_title = "Educational Attainment",
+  x_title = "Bachelor's degree or higher",
+  x_labels = scales::label_percent(),
+  y_title = "Taiwanese population share"
+)
+
+ec_income_plot <- ec_make_scatterplot(
+  indicator_name = "median_income",
+  plot_title = "Household Income",
+  x_title = "Median household income",
+  x_labels = scales::label_dollar(
+    scale = 0.001,
+    suffix = "k"
+  )
+)
+
+ec_immigration_plot <- ec_make_scatterplot(
+  indicator_name = "foreign_born_share",
+  plot_title = "Immigrant Communities",
+  x_title = "Foreign-born population share",
+  x_labels = scales::label_percent()
+)
+
+ec_socioeconomic_panels <-
+  (
+    ec_education_plot +
+    ec_income_plot +
+    ec_immigration_plot
+  ) +
+  plot_layout(
+    ncol = 3,
+    guides = "collect"
+  ) +
+  plot_annotation(
+    title = "The Socioeconomic Geography of Taiwanese Americans",
+    subtitle = paste(
+      "Metropolitan characteristics and",
+      "Taiwanese population concentration"
+    ),
+    caption = paste(
+      "Source: 2024 ACS Five-Year Estimates.",
+      "Dashed lines represent linear regression estimates."
+    ),
+    theme = theme(
+      plot.title = element_text(
+        face = "bold",
+        size = 18,
+        color = accent_color
+      ),
+      plot.subtitle = element_text(
+        color = "grey40",
+        size = 11
+      ),
+      plot.caption = element_text(
+        color = "grey50",
+        size = 9
+      )
+    )
+  )
+
+ec_socioeconomic_panels <-
+  ec_socioeconomic_panels &
+  theme(
+    legend.position = "bottom"
+  )
+
+girafe(
+  ggobj = ec_socioeconomic_panels,
+  width_svg = 14,
+  height_svg = 5.5,
+  options = list(
+    opts_hover(
+      css = paste0(
+        "fill:#D97706;",
+        "stroke:#D97706;",
+        "cursor:pointer;"
+      )
+    ),
+    opts_hover_inv(
+      css = "opacity:0.25;"
+    ),
+    opts_tooltip(
+      css = paste0(
+        "background-color:#FFFFFF;",
+        "color:#053B50;",
+        "padding:12px;",
+        "border-radius:6px;",
+        "border:1px solid #176B87;"
+      )
+    ),
+    opts_sizing(rescale = TRUE)
+  )
+)
+```
+
+*Hover over a metropolitan area in any panel to highlight the
+same metropolitan area across the other socioeconomic indicators.*
+
+This additional linked visualization allows readers to examine
+multiple dimensions of metropolitan characteristics simultaneously,
+rather than interpreting educational attainment, household income,
+and foreign-born population shares independently.
+
+### Quantifying Socioeconomic Relationships
+
+Pearson correlation coefficients are calculated to quantify
+the strength and direction of the linear relationships between
+Taiwanese population concentration and each socioeconomic indicator.
+
+Each metropolitan area is weighted equally in this analysis.
+
+```{r ec-socioeconomic-correlations}
+ec_correlations <- ec_socio_long |>
+  group_by(indicator) |>
+  summarize(
+    metropolitan_areas = n(),
+    correlation = cor(
+      value,
+      taiwanese_share,
+      use = "complete.obs"
+    ),
+    .groups = "drop"
+  ) |>
+  mutate(
+    indicator = recode(
+      indicator,
+      education_share = "Bachelor's degree or higher",
+      median_income = "Median household income",
+      foreign_born_share = "Foreign-born population share"
+    ),
+    direction = case_when(
+      correlation > 0 ~ "Positive",
+      correlation < 0 ~ "Negative",
+      TRUE ~ "None"
+    )
+  ) |>
+  arrange(desc(abs(correlation)))
+
+ec_correlations |>
+  gt() |>
+  tab_header(
+    title = "Socioeconomic Associations",
+    subtitle = paste(
+      "Pearson correlations with",
+      "Taiwanese population concentration"
+    )
+  ) |>
+  cols_label(
+    indicator = "Socioeconomic Indicator",
+    metropolitan_areas = "Metro Areas",
+    correlation = "Pearson Correlation",
+    direction = "Direction"
+  ) |>
+  fmt_number(
+    columns = metropolitan_areas,
+    decimals = 0
+  ) |>
+  fmt_number(
+    columns = correlation,
+    decimals = 3
+  ) |>
+  data_color(
+    columns = correlation,
+    palette = c(
+      "#B45309",
+      "#F5F5F5",
+      "#176B87"
+    ),
+    domain = c(-1, 1)
+  ) |>
+  tab_source_note(
+    source_note = paste(
+      "Source: 2024 ACS Five-Year Estimates.",
+      "Correlations are unweighted across metropolitan areas."
+    )
+  ) |>
+  tab_options(
+    heading.background.color = primary_color
+  )
+```
+
+```{r ec-correlation-chart}
+#| fig-width: 9
+#| fig-height: 4.5
+
+ggplot(
+  ec_correlations,
+  aes(
+    x = reorder(indicator, correlation),
+    y = correlation
+  )
+) +
+  geom_hline(
+    yintercept = 0,
+    color = "grey60"
+  ) +
+  geom_col(
+    aes(fill = direction),
+    width = 0.6
+  ) +
+  geom_text(
+    aes(
+      label = round(correlation, 3),
+      hjust = if_else(
+        correlation >= 0,
+        -0.2,
+        1.2
+      )
+    ),
+    size = 3.8
+  ) +
+  coord_flip() +
+  scale_fill_manual(
+    values = c(
+      "Positive" = primary_color,
+      "Negative" = "#B45309",
+      "None" = "grey60"
+    )
+  ) +
+  scale_y_continuous(
+    limits = c(-1.15, 1.15),
+    breaks = seq(-1, 1, by = 0.25)
+  ) +
+  labs(
+    title = "Which Socioeconomic Indicator Is Most Closely Associated?",
+    subtitle = "Correlation with Taiwanese metropolitan population share",
+    x = NULL,
+    y = "Pearson correlation coefficient",
+    caption = "Source: 2024 ACS Five-Year Estimates"
+  ) +
+  theme(
+    legend.position = "none",
+    panel.grid.major.y = element_blank()
+  )
+```
+
+Among the three socioeconomic indicators examined,
+**`r ec_correlations$indicator[1]`** has the strongest
+observed linear association with Taiwanese population
+concentration, with a Pearson correlation coefficient of
+`r round(ec_correlations$correlation[1], 3)`.
+
+The relationship is
+`r str_to_lower(ec_correlations$direction[1])`,
+although its magnitude and the variation visible in the
+scatterplots should be considered when interpreting the result.
+
+### Connecting Socioeconomic Patterns to the Atlas Entry
+
+The additional Census tables provide a broader perspective
+on the geography of Taiwanese-American communities identified
+in the main analysis.
+
+The historical importance of educational and professional
+migration raises questions about the role of metropolitan
+educational attainment and economic opportunity in shaping
+community settlement.
+
+Similarly, the presence of broader immigrant populations may
+provide useful context for understanding the development of
+established cultural and social networks.
+
+By examining these socioeconomic indicators alongside
+population estimates, the analysis moves beyond identifying
+where Taiwanese Americans live and begins to explore the
+characteristics of the metropolitan environments in which
+these communities are located.
+
+However, contemporary metropolitan characteristics cannot
+directly explain historical migration decisions. Employment
+opportunities, housing costs, family relationships, educational
+institutions, and established community networks may all play
+important roles that are not fully captured by the selected
+Census indicators.
+
+::: {.callout-note}
+## Methodological Limitations
+
+The socioeconomic indicators describe metropolitan populations
+as a whole rather than Taiwanese-American residents specifically.
+
+Educational attainment is measured among residents aged 25 and
+over, household income is measured across households, and the
+foreign-born population share is measured across all residents.
+
+Consequently, an association between metropolitan educational
+attainment and Taiwanese population concentration does not
+establish that Taiwanese residents themselves have higher
+educational attainment. Inferring individual characteristics
+from aggregate geographic relationships would constitute
+an ecological fallacy.
+
+Additionally, these cross-sectional relationships represent
+statistical associations rather than causal explanations
+of migration or residential settlement.
+
+The correlations and linear trends are based on point estimates
+and do not account for the sampling uncertainty of the
+underlying ACS estimates.
+:::
+
+### Additional Census Data Sources
+
+- [U.S. Census Bureau. Table B15003: Educational Attainment
+  for the Population 25 Years and Over.](https://api.census.gov/data/2024/acs/acs5/groups/B15003.html)
+
+- [U.S. Census Bureau. Table B19013: Median Household Income
+  in the Past 12 Months.](https://api.census.gov/data/2024/acs/acs5/groups/B19013.html)
+
+- [U.S. Census Bureau. Table B05002: Place of Birth by
+  Nativity and Citizenship Status.](https://api.census.gov/data/2024/acs/acs5/groups/B05002.html)
+
+
+::: {.callout-note title="AI Usage Statement" collapse="true"}
+ChatGPT and Claude were used to assist with coding, debugging, and organizing the author's original thoughts (brainstorming).
+:::
