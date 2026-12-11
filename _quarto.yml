@@ -1,16 +1,28 @@
+
 project:
   type: website
   output-dir: docs
 
 website:
   title: "STA 9750 Submission Material"
-  description:
+  description: |
     Course Projects for STA 9750 at Baruch College
   site-url: "https://swu9090.github.io/STA9750-2026-FALL/"
   navbar:
     background: primary
     search: false
-    
+    left:
+      - href: index.qmd
+        text: Home
+      - href: mp01.qmd
+        text: MP01
+      - href: mp02.qmd
+        text: MP02
+      - href: mp03.qmd
+        text: MP03
+      - href: individual_report.qmd
+        text: Final Project
+
 format:
   html:
     theme: brite
