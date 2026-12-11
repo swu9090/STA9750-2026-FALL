@@ -2409,3 +2409,12 @@ U.S. Census Bureau. (2023). *American Community Survey, 2019–2023 five-year es
 ## Software and tools
 
 [R](https://www.r-project.org/), [tidyverse](https://www.tidyverse.org/), [tidycensus](https://walker-data.com/tidycensus/), [httr2](https://httr2.r-lib.org/), [scales](https://scales.r-lib.org/), and [Quarto](https://quarto.org/).
+
+::: {.callout-note collapse="true" title="AI Usage Disclosure"}
+OpenAI's ChatGPT was used to assist with R code development,
+debugging, statistical interpretation, and report organization.
+
+I executed the R code, reviewed the analytical outputs,
+and evaluated the findings in relation to the research
+question.
+:::
