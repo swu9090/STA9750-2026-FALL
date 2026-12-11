@@ -27,9 +27,23 @@ dir.create(
 )
 ```
 
+```{=html}
+<style>
+@media print {
+  .table-responsive, .quarto-table-container, .cell-output-display {
+    overflow: visible !important;
+    max-height: none !important;
+  }
+  table { width: 100% !important; font-size: 9pt; }
+  th, td { white-space: normal !important; overflow-wrap: anywhere; }
+  tr { break-inside: avoid; }
+}
+</style>
+```
+
 # 1. Introduction
 
-Adult obesity varies across New York City (NYC) neighborhoods. Previous research discussed in our group project examines neighborhood resources, socioeconomic conditions, and mental health. Much of that research focuses on separate factors, single time periods, or larger geographic areas. Our project examines whether neighborhood-level associations differ before and after the COVID-19 pandemic.
+Adult obesity varies across New York City (NYC) neighborhoods. Black et al. (2010) linked neighborhood obesity disparities to socioeconomic conditions and local resources. Our group examines whether neighborhood-level associations differ before and after the COVID-19 pandemic.
 
 ## 1.1 Overall Research Question
 
@@ -37,21 +51,25 @@ Our group project, *Beyond the Scale*, asks:
 
 **How have health, behavioral, built environment, and socio-demographic drivers of adult obesity in NYC evolved from the pre-pandemic to post-pandemic era?**
 
-My analysis focuses on demographic composition. Other team members examine healthcare access and depression, smoking and binge drinking, green space, and household size and income.
+My analysis focuses on demographic composition, complementing the other four specific questions.
 
 ## 1.2 Specific Research Question
 
 **How do race and ethnicity, adult age composition, and nativity and citizenship account for variations in adult obesity prevalence across NYC census tracts in the pre-pandemic (2019) and post-pandemic (2023) periods?**
 
-I use CDC PLACES and American Community Survey (ACS) data to compare the three demographic dimensions through exploratory analysis, Pearson correlations, and multiple linear regression. The goal is to identify which dimension accounts for the most variation in modeled obesity prevalence and how its associations differ between years.
+I compare CDC PLACES and ACS data using exploratory analysis, correlations and regression to identify the strongest demographic dimension and compare periods.
+
+Age captures differences across adulthood, while nativity and citizenship may reflect migration experiences and access to services. Racial and ethnic composition may reflect unequal neighborhood resources. Comparing these dimensions does not assume demographic identity causes obesity.
 
 # 2. Data Acquisition
 
 ## 2.1 CDC PLACES
 
-CDC PLACES provides modeled adult obesity prevalence at the census tract level across all five NYC boroughs. I use crude prevalence as the outcome variable.
+CDC PLACES provides modeled adult obesity prevalence at the census tract level across all five NYC boroughs (Centers for Disease Control and Prevention [CDC], 2021, 2025). I use crude prevalence as the outcome variable.
 
-Using `httr2`, I request records from the public API by county FIPS code and select tract identifiers, population counts, obesity prevalence, and 95% confidence intervals. The same function retrieves both datasets. Local caching avoids repeated downloads while allowing the report to retrieve data when cached files are unavailable.
+Crude prevalence retains age-related variation, unlike age-standardized prevalence. Tract estimates reveal finer geographic differences than borough averages.
+
+I use `httr2` to request NYC records by county FIPS code, retaining identifiers, population, prevalence and confidence intervals. Caching avoids repeated downloads.
 
 - [Earlier CDC PLACES dataset](https://data.cdc.gov/d/mb5y-ytti)
 - [Later CDC PLACES dataset](https://data.cdc.gov/d/yjkw-uj5s)
@@ -119,13 +137,15 @@ obesity_post_raw <- get_cached_obesity(
 
 ## 2.2 American Community Survey
 
-The ACS five-year estimates cover 2015–2019 and 2019–2023. I retrieve census tract data through `tidycensus` for the same five boroughs and cache each year's records. Three tables provide the demographic variables:
+The ACS five-year estimates cover 2015–2019 and 2019–2023 (U.S. Census Bureau, 2019, 2023). I retrieve census tract data through `tidycensus` for the same five boroughs and cache each year's records. Three tables provide the demographic variables:
 
 - B01001: Sex by Age
 - B03002: Hispanic or Latino Origin by Race
 - B05002: Place of Birth by Nativity and Citizenship Status
 
 Data source: [U.S. Census Bureau ACS](https://www.census.gov/programs-surveys/acs)
+
+Five-year ACS estimates support small-area comparisons using consistent definitions, but represent multi-year windows rather than single-year measurements.
 
 ```{r acquire-acs-data}
 acs_tables <- c(
@@ -229,7 +249,11 @@ acs_definition_comparison <- demographic_vars_pre |>
       normalize_label(concept_2023)
   )
 
-acs_definition_comparison
+if (nrow(acs_definition_comparison) == 0) {
+  cat("No differences were detected in the normalized ACS variable labels or concepts. Variable identifiers also match across the two releases.")
+} else {
+  knitr::kable(acs_definition_comparison, caption = "ACS metadata differences")
+}
 ```
 
 # 3. Data Cleaning and Integration
@@ -237,6 +261,8 @@ acs_definition_comparison
 ## 3.1 Initial Data Quality Assessment
 
 I check geographic coverage, duplicate records, missing estimates, and negative population counts before combining the sources.
+
+Duplicate records could overweight tracts, while invalid counts could distort demographic shares. Source-level checks identify problems before merging.
 
 ```{r assess-data-quality}
 assess_cdc <- function(data) {
@@ -617,7 +643,7 @@ stopifnot(
 
 ## 3.5 CDC Obesity Data Cleaning
 
-I standardize tract identifiers, assign borough names, convert prevalence and population fields to numeric values, and separate confidence intervals into lower and upper bounds.
+I standardize identifiers and numeric fields, assign boroughs and parse confidence intervals.
 
 ```{r clean-cdc-obesity}
 clean_obesity <- function(data) {
@@ -794,7 +820,7 @@ CDC PLACES estimates obesity using statistical models that incorporate demograph
 
 ### Geographic Matching Assessment
 
-I compare tract identifiers within each year to determine which records have both obesity and demographic information.
+
 
 ```{r assess-geographic-matching}
 assess_matching <- function(obesity, demographics) {
@@ -856,6 +882,8 @@ knitr::kable(
 
 All 2,117 CDC tracts in 2019 and 2,231 in 2023 match ACS records, giving a 100% CDC matching rate in both years. An inner join retains the matched records.
 
+The inner join requires both outcome and predictors; no CDC records are lost, although ACS-only tracts are excluded.
+
 ```{r merge-cdc-acs}
 nyc_pre <- obesity_pre_clean |>
   inner_join(
@@ -899,13 +927,14 @@ nyc_obesity_demographics <- bind_rows(
   arrange(year, GEOID)
 
 nyc_obesity_demographics |>
-  count(year, period)
+  count(year, period) |>
+  knitr::kable(caption = "Matched observations by period")
 
 ```
 
 ## 3.9 Final Dataset Validation
 
-After combining the years, I check for missing values, duplicate tract-year records, invalid population counts, and geographic mismatches.
+
 
 ```{r validate-master-dataset}
 final_validation <- nyc_obesity_demographics |>
@@ -990,7 +1019,11 @@ final_missing <- nyc_obesity_demographics |>
   filter(missing_count > 0) |>
   arrange(year, desc(missing_count))
 
-final_missing
+knitr::kable(
+  final_missing |> mutate(variable = str_replace_all(variable, "_", " ")),
+  col.names = c("Year", "Variable", "Missing"),
+  caption = "Missing values by year"
+)
 ```
 ### Investigation of Missing Demographic Values
 
@@ -1010,7 +1043,13 @@ missing_tracts <- nyc_obesity_demographics |>
     obesity_pct
   )
 
-print(missing_tracts, width = Inf)
+knitr::kable(
+  missing_tracts,
+  digits = 2,
+  col.names = c("Year", "GEOID", "Borough", "Population", "Adults",
+                "Foreign-born (%)", "Naturalized¹ (%)", "Obesity (%)"),
+  caption = "Tracts with undefined demographic shares. ¹ Among foreign-born residents."
+)
 ```
 
 ### Final Analytical Sample
@@ -1073,7 +1112,7 @@ analysis_readiness <- nyc_analysis |>
     values_to = "missing_count"
   )
 
-print(analysis_readiness, n = Inf)
+knitr::kable(analysis_readiness, caption = "Missing values in primary variables")
 
 stopifnot(
   all(analysis_readiness$missing_count == 0),
@@ -1087,6 +1126,8 @@ The final dataset contains 4,343 tract-year observations: 2,113 in 2019 and 2,23
 # 4. Exploratory Data Analysis
 
 Each tract receives equal weight in the descriptive analysis. The averages therefore describe census tracts, not the NYC population as a whole. I first compare distributions and then examine correlations to guide the regression models.
+
+Density plots compare distribution shapes; boxplots compare medians and dispersion. These reveal differences concealed by averages.
 
 ## 4.1 Distribution of Adult Obesity Prevalence
 
@@ -1192,6 +1233,8 @@ ggplot(
 
 Mean modeled obesity prevalence across tracts decreased from 26.3% to 25.5%, and the median fell from 25.9% to 25.0%. However, the standard deviation increased from 6.26 to 6.58 percentage points. The interquartile range narrowed from 10.3 to 9.9 points, while the maximum increased from 45.5% to 52.0%. The lower average therefore does not imply that disparities narrowed across neighborhoods.
 
+
+
 ## 4.2 Nativity and Citizenship
 
 ### Descriptive Statistics
@@ -1220,7 +1263,12 @@ nativity_summary <- nyc_analysis |>
     .groups = "drop"
   )
 
-knitr::kable(nativity_summary, digits = 2)
+nativity_summary |>
+  mutate(demographic_group = demographic_group |>
+    str_remove("^pct_") |>
+    str_replace("^nh_", "Non-Hispanic ") |>
+    str_replace_all("_", " ") |> str_to_sentence()) |>
+  knitr::kable(digits = 2, col.names = c("Year", "Group", "Mean (%)", "Median (%)", "SD (pp)", "Min (%)", "Max (%)"))
 
 ```
 ### Distribution of Nativity and Citizenship
@@ -1299,6 +1347,8 @@ ggplot(
 
 The average foreign-born share remained nearly unchanged at 37.4% in 2019 and 37.3% in 2023. The naturalized citizen share rose from 21.8% to 22.4%, while the non-U.S. citizen share fell from 15.5% to 14.9%. Foreign-born shares ranged from zero to over 84% in both samples, showing considerable variation between neighborhoods despite stable averages.
 
+
+
 ## 4.3 Race and Ethnicity Composition
 
 ### Descriptive Statistics
@@ -1328,7 +1378,12 @@ race_summary <- nyc_analysis |>
     .groups = "drop"
   )
 
-knitr::kable(race_summary, digits = 2)
+race_summary |>
+  mutate(demographic_group = demographic_group |>
+    str_remove("^pct_") |>
+    str_replace("^nh_", "Non-Hispanic ") |>
+    str_replace_all("_", " ") |> str_to_sentence()) |>
+  knitr::kable(digits = 2, col.names = c("Year", "Group", "Mean (%)", "Median (%)", "SD (pp)", "Min (%)", "Max (%)"))
 
 ```
 ### Distribution of Race and Ethnicity
@@ -1414,6 +1469,8 @@ ggplot(
 
 The average non-Hispanic White share fell from 32.2% to 30.8%, and the non-Hispanic Black share fell from 23.1% to 21.9%. The non-Hispanic Asian share rose from 14.4% to 15.1%, while the Hispanic share remained relatively stable. The boxplots and differences between means and medians show that racial and ethnic groups are unevenly distributed across tracts.
 
+
+
 ## 4.4 Adult Age Composition
 
 ### Descriptive Statistics
@@ -1442,7 +1499,12 @@ age_summary <- nyc_analysis |>
     .groups = "drop"
   )
 
-knitr::kable(age_summary, digits = 2)
+age_summary |>
+  mutate(demographic_group = demographic_group |>
+    str_remove("^pct_") |>
+    str_replace("^nh_", "Non-Hispanic ") |>
+    str_replace_all("_", " ") |> str_to_sentence()) |>
+  knitr::kable(digits = 2, col.names = c("Year", "Group", "Mean (%)", "Median (%)", "SD (pp)", "Min (%)", "Max (%)"))
 
 ```
 ### Distribution of Adult Age Composition
@@ -1525,9 +1587,13 @@ ggplot(
 
 The average share of adults aged 18–34 decreased from 32.9% to 30.9%, while the share aged 65 or older increased from 18.5% to 20.3%. The two middle age groups remained relatively stable. Standard deviations increased for all four groups, indicating greater differences in age composition across tracts in 2023.
 
+
+
 ## 4.5 Demographic Associations with Adult Obesity
 
-I calculate Pearson correlations separately by year to compare the direction and strength of linear associations between demographic shares and modeled obesity prevalence.
+I calculate Pearson correlations separately by year.
+
+Pearson correlation compares linear associations on a common scale from −1 to 1. The heatmap compares variables and years; correlations are exploratory, not causal.
 
 ### Correlation Analysis
 
@@ -1707,7 +1773,9 @@ Nine of the twelve demographic characteristics have weaker absolute correlations
 
 # 5. Statistical Analysis
 
-I fit separate multiple linear regression models for 2019 and 2023 to compare how much variation in modeled obesity prevalence the demographic dimensions account for.
+
+
+Linear regression suits a continuous tract-level percentage. Separate models permit relationships to differ across years without requiring identical boundaries. The goal is in-sample explanation, not forecasting.
 
 ## 5.1 Regression Model Preparation
 
@@ -1755,7 +1823,9 @@ stopifnot(
 
 ## 5.2 Multiple Linear Regression
 
-Six model specifications are fitted for each year. M1–M3 examine nativity and citizenship, race and ethnicity, and adult age separately. M4 combines the demographic dimensions, M5 includes borough alone, and M6 combines demographics with borough. This structure allows comparisons of demographic model fit and the additional contribution of geographic context.
+Six models per year compare nativity (M1), race and ethnicity (M2), age (M3), all demographics (M4), borough (M5), and demographics plus borough (M6).
+
+M1–M3 compare dimensions independently; M2 versus M4 measures the added contribution of age and nativity. M5 provides a geographic baseline; M4 versus M6 measures the added contribution of borough. Borough is a broad control, not a direct measure of resources.
 
 ### Regression Model Specifications
 
@@ -1835,7 +1905,7 @@ model_validation <- tibble(
   )
 )
 
-print(model_validation, width = Inf)
+knitr::kable(model_validation, caption = "Regression rank validation")
 
 stopifnot(
   all(map_int(models_pre, nobs) == nrow(regression_pre)),
@@ -1847,7 +1917,9 @@ stopifnot(
 
 ## 5.3 Comparison of Model Explanatory Power
 
-R-squared measures the proportion of variation accounted for by the model. Adjusted R-squared accounts for the number of predictors, and root mean squared error (RMSE) measures the typical magnitude of fitted-value errors in percentage points. All three describe in-sample fit, not performance on new data.
+
+
+R-squared directly answers the SQ. Adjusted R-squared accounts for model complexity, and RMSE expresses residual error in percentage points. Models within each year use the same sample.
 
 ```{r regression-model-performance}
 extract_model_performance <- function(models, study_year) {
@@ -2018,9 +2090,13 @@ Race and ethnicity account for the most variation among the three demographic di
 
 Combining all demographic dimensions raises R-squared to 77.8% in 2019 and 68.9% in 2023. Adding age and nativity to the race and ethnicity model contributes only about two percentage points in each year. Including borough raises model fit further, to 86.4% and 83.6%. The additional contribution of borough increases from 8.5 to 14.7 percentage points, indicating that geographic context accounts for more variation beyond demographics in the later sample.
 
+Race and ethnicity explain 8.6 percentage points less variation in 2023. Borough adds more information in the later sample, motivating investigation of other neighborhood conditions without attributing the difference to the pandemic.
+
 ## 5.4 Regression Coefficient Analysis
 
-I compare coefficients from M4 and M6 to examine associations after accounting for other demographic characteristics and, in M6, borough membership.
+
+
+Coefficients and confidence intervals reveal the direction, magnitude and uncertainty of adjusted associations; comparing M4 and M6 assesses the role of borough controls.
 
 ### Extraction of Regression Coefficients
 
@@ -2257,11 +2333,32 @@ demographic_coefficients |>
   )
 ```
 
-The adjusted coefficient plot shows the estimated difference in obesity prevalence for a 10-percentage-point shift in demographic share. Dots represent coefficient estimates, and horizontal bars represent conventional 95% ordinary least squares (OLS) confidence intervals.
+Dots represent adjusted coefficients per 10-percentage-point shift; bars show conventional 95% OLS confidence intervals.
 
 Non-Hispanic Black and Hispanic shares have the largest positive adjusted coefficients in both years. A 10-percentage-point higher non-Hispanic Black share, offset by a lower non-Hispanic White share, is associated with 1.48 percentage points higher modeled obesity prevalence in 2019 and 1.44 points in 2023, holding other included predictors constant. Non-Hispanic Asian shares have negative coefficients in both years.
 
 Naturalized citizen shares also have negative adjusted coefficients. For non-U.S. citizen shares, the confidence intervals include zero in both years. The age results differ from the simple correlations: the share aged 65 or older has a negative correlation but a positive adjusted coefficient relative to ages 18–34. Ages 50–64 have the largest positive adjusted coefficient among the age groups. These differences show why examining demographic characteristics jointly matters.
+
+An interval crossing zero does not establish absence of association.
+
+## 5.5 Regression Diagnostics
+
+Residual-versus-fitted plots assess systematic patterns and unequal spread; Q-Q plots assess residual normality. Neither establishes spatial independence.
+
+```{r regression-diagnostics}
+#| fig-width: 10
+#| fig-height: 7
+#| fig-cap: "Residual diagnostics for the demographic and borough models."
+old_par <- par(mfrow = c(2, 2), mar = c(4, 4, 3, 1))
+for (yr in c(2019, 2023)) {
+  fit <- if (yr == 2019) models_pre$M6_Demographics_Borough else models_post$M6_Demographics_Borough
+  plot(fit, which = 1, caption = paste(yr, "Residuals vs fitted"))
+  plot(fit, which = 2, caption = paste(yr, "Normal Q-Q"))
+}
+par(old_par)
+```
+
+In both years, residuals are generally centered around zero, although their spread varies across fitted values. The Q-Q plots show departures from normality in the upper tail, indicating that the models underpredict obesity prevalence in some tracts. Conventional regression confidence intervals should therefore be interpreted cautiously.
 
 # 6. Key Findings
 
@@ -2277,9 +2374,13 @@ Naturalized citizen shares also have negative adjusted coefficients. For non-U.S
 
 Racial and ethnic composition may reflect differences in socioeconomic conditions, neighborhood resources, and healthcare access. The associations do not imply that race or ethnicity inherently causes obesity. The additional contribution of borough membership suggests that geographic context matters beyond the demographic variables included here. This connects my findings to the other group members' analyses of health, behavior, environment, and socioeconomic conditions.
 
+High-prevalence tracts could be prioritized for assessment of healthcare access, affordable healthy food and physical activity opportunities. Demographics can contextualize outreach but should not determine resource allocation or individual risk.
+
+A joint analysis of healthcare, behavior, green space, household size and income could clarify overlapping associations. Separate models cannot identify which factors account for the remaining variation.
+
 ## 7.2 Limitations
 
-CDC PLACES provides modeled estimates rather than direct measurements of tract-level obesity. Because its estimation method incorporates demographic information, some associations may reflect the underlying CDC model. The wider CDC confidence intervals in 2023 also indicate greater reported uncertainty. The regression confidence intervals do not incorporate uncertainty in the CDC and ACS estimates.
+CDC PLACES provides modeled estimates rather than direct measurements of tract-level obesity (CDC, n.d.). Because its estimation method incorporates demographic information, some associations may reflect the underlying CDC model. The wider CDC confidence intervals in 2023 also indicate greater reported uncertainty. The regression confidence intervals do not incorporate uncertainty in the CDC and ACS estimates.
 
 Changes in tract boundaries limit direct comparisons between years. The ACS periods overlap, and the 2019–2023 estimates include pandemic years. The analysis also uses neighborhood-level data, so its results cannot establish individual-level risks or causal relationships.
 
@@ -2289,32 +2390,22 @@ The models omit potential confounders and do not account for spatial dependence 
 
 Race and ethnicity account for more variation in modeled adult obesity prevalence than age or nativity and citizenship in both NYC tract samples. Demographic model fit is lower in 2023, while borough membership contributes more additional explanatory power.
 
-For the overall research question of *Beyond the Scale*, these findings show that demographic composition remains relevant but provides an incomplete account of neighborhood obesity disparities. Future work could combine the five sets of factors examined by our group in a single analysis to better understand their overlapping associations and inform geographically targeted public health strategies.
+Demographics remain relevant but incomplete for the OQ. Joint analysis of all five predictor groups could better inform geographically targeted public health strategies.
 
 # 9. References
 
-## Data Sources
+Black, J. L., Macinko, J., Dixon, L. B., & Fryer, G. E., Jr. (2010). Neighborhoods and obesity in New York City. *Health & Place, 16*(3), 489–499. https://doi.org/10.1016/j.healthplace.2009.12.007
 
-- Centers for Disease Control and Prevention (CDC). (2021). [PLACES: Local Data for Better Health, Census Tract Data, 2021 Release](https://data.cdc.gov/d/mb5y-ytti).
+Centers for Disease Control and Prevention. (n.d.). *PLACES: Frequently asked questions*. https://www.cdc.gov/places/faqs/index.html
 
-- Centers for Disease Control and Prevention (CDC). (2025). [PLACES: Local Data for Better Health, Census Tract Data, 2025 Release](https://data.cdc.gov/d/yjkw-uj5s).
+Centers for Disease Control and Prevention. (2021). *PLACES: Local data for better health, census tract data, 2021 release* [Data set]. https://data.cdc.gov/d/mb5y-ytti
 
-- U.S. Census Bureau. (2019). [American Community Survey, 2015–2019 Five-Year Estimates](https://data.census.gov/). Tables B01001, B03002, and B05002.
+Centers for Disease Control and Prevention. (2025). *PLACES: Local data for better health, census tract data, 2025 release* [Data set]. https://data.cdc.gov/d/yjkw-uj5s
 
-- U.S. Census Bureau. (2023). [American Community Survey, 2019–2023 Five-Year Estimates](https://data.census.gov/). Tables B01001, B03002, and B05002.
+U.S. Census Bureau. (2019). *American Community Survey, 2015–2019 five-year estimates* [Data set]. Tables B01001, B03002, and B05002. https://data.census.gov/
 
-## Methodological References
+U.S. Census Bureau. (2023). *American Community Survey, 2019–2023 five-year estimates* [Data set]. Tables B01001, B03002, and B05002. https://data.census.gov/
 
-- Centers for Disease Control and Prevention (CDC). [PLACES: Frequently Asked Questions](https://www.cdc.gov/places/faqs/index.html).
+## Software and tools
 
-- U.S. Census Bureau. [American Community Survey](https://www.census.gov/programs-surveys/acs).
-
-## Software and Tools
-
-- R: [The R Project for Statistical Computing](https://www.r-project.org/).
-- [tidyverse](https://www.tidyverse.org/).
-- [tidycensus](https://walker-data.com/tidycensus/).
-- [httr2](https://httr2.r-lib.org/).
-- [scales](https://scales.r-lib.org/).
-- [Quarto](https://quarto.org/).
-
+[R](https://www.r-project.org/), [tidyverse](https://www.tidyverse.org/), [tidycensus](https://walker-data.com/tidycensus/), [httr2](https://httr2.r-lib.org/), [scales](https://scales.r-lib.org/), and [Quarto](https://quarto.org/).
