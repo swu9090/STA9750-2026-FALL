@@ -1,5 +1,5 @@
 ---
-title: "Adult Obesity Across NYC Neighborhoods: What Changed and What Persisted, 2019–2023?"
+title: "What Changed in the Neighborhood Factors Linked to Adult Obesity in NYC, 2019–2023?"
 subtitle: "**STA 9750 - Software Tools for Data Analysis**<br>Team Beyond the Scale"
 author:
   - Wen-Lan Cheng
@@ -178,22 +178,18 @@ Future work could align historical boundaries, adjust incomes for inflation and 
 ## Data and image credits
 
 - **Health data** — CDC PLACES census tract estimates, [2021](https://data.cdc.gov/d/mb5y-ytti), [2023](https://data.cdc.gov/d/hky2-3tpn) and [2025](https://data.cdc.gov/d/yjkw-uj5s) releases.
-- **Population and income** — U.S. Census Bureau, [American Community Survey](https://www.census.gov/data/developers/data-sets/acs-5year.html), five-year estimates ending in 2019, 2021 and 2023, and [Gazetteer files](https://www.census.gov/geographies/reference-files/time-series/geo/gazetteer-files.html).
+- **Population and income** — U.S. Census Bureau, [American Community Survey](https://www.census.gov/data/developers/data-sets/acs-5year.html), five-year estimates ending in 2019, 2021 and 2023, and [2019 and 2023 census tract Gazetteer files](https://www.census.gov/geographies/reference-files/time-series/geo/gazetteer-files.html).
 - **Geography** — NYC Department of City Planning, [2010](https://data.cityofnewyork.us/d/bmjq-373p) and [2020](https://data.cityofnewyork.us/d/63ge-mke6) census tracts. NYC Department of Health and Mental Hygiene, [UHF areas](https://github.com/nycehs/NYC_geography/blob/master/UHF42.geo.json).
 - **Parks** — NYC Parks, [Parks Properties](https://data.cityofnewyork.us/d/enfh-gkve).
 - **Skyline photograph** — [Manhattan from Rockefeller Center](https://commons.wikimedia.org/wiki/File:View_of_Empire_State_Building_from_Rockefeller_Center_New_York_City_dllu_(cropped).jpg) · Dllu · [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/)
 
-## Research cited in the presentation
+## Studies cited in the group report
 
 - Black et al. (2010). [Neighborhoods and obesity in New York City](https://doi.org/10.1016/j.healthplace.2009.12.007).
 - Lin et al. (2021). [Body weight changes during pandemic-related shelter-in-place in a longitudinal cohort study](https://doi.org/10.1001/jamanetworkopen.2021.2536).
-- Lopez et al. (2021). [Who benefits from urban green spaces during times of crisis? Perception and use of urban green spaces in New York City during the COVID-19 pandemic](https://doi.org/10.1016/j.ufug.2021.127354).
-- Luo et al. (2020). [Greenspace with overweight and obesity: A systematic review and meta-analysis of epidemiological studies up to 2020](https://doi.org/10.1111/obr.13078).
 - Roberts et al. (2003). [Prospective association between obesity and depression: Evidence from the Alameda County Study](https://doi.org/10.1038/sj.ijo.0802204).
-- Stark et al. (2014). [The impact of neighborhood park access and quality on body mass index among adults in New York City](https://doi.org/10.1016/j.ypmed.2014.03.026).
-- Zhao et al. (2023). [Change of urban park usage as a response to the COVID-19 global pandemic](https://doi.org/10.1038/s41598-023-46745-1).
 
-## Additional studies cited in this report
+## Additional studies cited on this page
 
 - [Household income, education and adult obesity in the United States](https://pubmed.ncbi.nlm.nih.gov/29267260/)
 - [Residential segregation and disparities in obesity among women](https://pmc.ncbi.nlm.nih.gov/articles/PMC4608933/)
