@@ -1,5 +1,5 @@
 ---
-title: "What Changed in the Neighborhood Factors Linked to Adult Obesity in NYC, 2019–2023?"
+title: "Neighborhood Factors Associated with Adult Obesity in NYC Before and After the COVID-19 Pandemic (2019–2023)"
 subtitle: "**STA 9750 - Software Tools for Data Analysis**<br>Team Beyond the Scale"
 author:
   - Wen-Lan Cheng
