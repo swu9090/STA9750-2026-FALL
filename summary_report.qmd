@@ -167,7 +167,7 @@ The contrasting depression patterns suggest a practical next step. Within a boro
 Future work could align historical boundaries, adjust incomes for inflation and measure walking routes to park entrances. Testing predictions against independently measured health outcomes in entire districts left out of the analysis would help assess how well the patterns generalize.
 
 
-# 9. Sources and individual reports
+# 9. Sources
 
 
 
