@@ -90,7 +90,7 @@ The comparison spans the pandemic but cannot isolate its effects.
 
 # 5. Findings from the five studies
 
-Each heading links to the team member’s detailed report. The park report is included as an HTML download.
+Each heading links to the team member’s detailed report.
 
 ## [SQ1 — Depression and healthcare access](https://nana-lan.github.io/STA9750-2026-FALL/individual_report)
 
